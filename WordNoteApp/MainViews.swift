@@ -367,6 +367,7 @@ struct SettingsView: View {
     @State private var trusted = Selection.trusted
     @State private var recording = false
     @State private var hotkey = HotKeyCenter.shared.spec.display
+    @State private var trigger = HotKeyCenter.shared.trigger
     @State private var hotkeyError: String?
     @State private var login = LoginItem.isEnabled
     @State private var monitor: Any?
@@ -375,15 +376,30 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("怎么收词") {
-                LabeledContent("快捷键") {
-                    HStack {
-                        Text(recording ? "按下新的组合键…" : hotkey)
-                            .font(.system(.body, design: .monospaced))
-                        Button(recording ? "取消" : "修改") { recording ? stopRecording() : startRecording() }
+                Picker("收词按键", selection: Binding(get: { trigger }, set: { v in
+                    stopRecording(reRegister: false)
+                    trigger = v
+                    HotKeyCenter.shared.trigger = v
+                    hotkeyError = nil
+                    if v == .combo, !HotKeyCenter.shared.register() {
+                        hotkeyError = "\(HotKeyCenter.shared.spec.display) 被别的程序占用了，换一个"
+                    }
+                })) {
+                    ForEach(TriggerMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                if trigger == .combo {
+                    LabeledContent("组合键") {
+                        HStack {
+                            Text(recording ? "按下新的组合键…" : hotkey)
+                                .font(.system(.body, design: .monospaced))
+                            Button(recording ? "取消" : "修改") { recording ? stopRecording() : startRecording() }
+                        }
                     }
                 }
                 if let hotkeyError { Text(hotkeyError).font(.caption).foregroundStyle(.red) }
-                Text("在任何地方选中单词或短语，按快捷键就收进单词书，意思和所在的句子自动补上。")
+                Text(trigger == .combo
+                     ? "在任何地方选中单词或短语，按组合键就收进单词书，意思和所在的句子自动补上。"
+                     : "在任何地方选中单词或短语，左手连按两下 \(trigger == .doubleOption ? "⌥ Option" : "⌘ Command")（快一点、单独按）就收进单词书，意思和所在的句子自动补上。")
                     .font(.caption).foregroundStyle(.secondary)
                 LabeledContent("右键菜单") {
                     Text("选中文字 → 右键 → 加入单词书（有的 App 里在“服务”子菜单里）")

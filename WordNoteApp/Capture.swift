@@ -56,9 +56,20 @@ final class HotKeyCenter {
         }
     }
 
+    /// 收词按键：双击 ⌥（默认）/ 双击 ⌘ / 组合键
+    var trigger: TriggerMode {
+        get { TriggerMode(rawValue: UserDefaults.standard.string(forKey: "triggerMode") ?? "") ?? .doubleOption }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "triggerMode"); register() }
+    }
+
+    /// 给人看的名字：“双击 ⌥” 或 “⌥⌘W”
+    var displayName: String { trigger == .combo ? spec.display : trigger.title }
+
     /// 注册（或重新注册）快捷键；返回 false 说明被别的程序占了
+    /// 选的是“双击”时，组合键不注册（双击由 DoubleTap 负责）
     @discardableResult
     func register() -> Bool {
+        guard trigger == .combo else { suspend(); return true }
         if !installed {
             var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
             InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
@@ -76,6 +87,89 @@ final class HotKeyCenter {
 
     /// 录快捷键时先停用，免得录的时候触发
     func suspend() { if let ref { UnregisterEventHotKey(ref); self.ref = nil } }
+}
+
+enum TriggerMode: String, CaseIterable {
+    case doubleOption, doubleCommand, combo
+    var title: String {
+        switch self {
+        case .doubleOption: "双击 ⌥ Option"
+        case .doubleCommand: "双击 ⌘ Command"
+        case .combo: "组合键"
+        }
+    }
+}
+
+/// 双击修饰键收词：单独按一下 ⌥（或 ⌘）松开，0.35 秒内再按一下松开 → 收词。
+/// 中间按了别的键、同时按了别的修饰键、按住不放，都不算。左右两边的键都行。
+/// 要“辅助功能”权限才收得到别的 App 里的按键（和读选中文字是同一个权限）。
+final class DoubleTap {
+    static let shared = DoubleTap()
+    var onDoubleTap: (() -> Void)?
+
+    private var monitors: [Any] = []
+    private var downAt: TimeInterval = 0
+    private var firstTapUpAt: TimeInterval?
+    private var pressedAlone = false
+    private var tapCount = 0
+    private var mutedUntil: TimeInterval = 0
+    private let tapMax: TimeInterval = 0.3      // 按下到松开不超过这个，才算“点一下”
+    private let gapMax: TimeInterval = 0.35     // 两下之间的间隔
+
+    /// 装上监听（拿到辅助功能权限后要重装一次才生效）
+    func install() {
+        monitors.forEach { NSEvent.removeMonitor($0) }
+        monitors = []
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown], handler: { [weak self] e in
+            self?.handle(e)
+        }) { monitors.append(g) }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown], handler: { [weak self] e in
+            self?.handle(e); return e
+        }) { monitors.append(l) }
+    }
+
+    /// 收词时自己会模拟 ⌘C，这段时间不算
+    func mute(for seconds: TimeInterval, from now: TimeInterval = ProcessInfo.processInfo.systemUptime) { mutedUntil = now + seconds; reset() }
+
+    private func reset() { tapCount = 0; firstTapUpAt = nil; pressedAlone = false }
+
+    private func handle(_ e: NSEvent) {
+        let target: NSEvent.ModifierFlags
+        switch HotKeyCenter.shared.trigger {
+        case .doubleOption: target = .option
+        case .doubleCommand: target = .command
+        case .combo: return
+        }
+        process(isFlags: e.type == .flagsChanged, flags: e.modifierFlags, target: target, now: e.timestamp)
+    }
+
+    /// 判断逻辑单独拿出来（好测试）
+    func process(isFlags: Bool, flags rawFlags: NSEvent.ModifierFlags, target: NSEvent.ModifierFlags, now: TimeInterval) {
+        if now < mutedUntil { return }
+        guard isFlags else { reset(); return }   // 中间按了别的键 / 点了鼠标
+
+        let flags = rawFlags.intersection([.shift, .control, .option, .command])
+        if flags == target {
+            // 按下（只按了这一个修饰键）
+            if let up = firstTapUpAt, now - up > gapMax { reset() }
+            downAt = now
+            pressedAlone = true
+        } else if flags.isEmpty, pressedAlone {
+            // 松开
+            pressedAlone = false
+            guard now - downAt <= tapMax else { reset(); return }   // 按住太久，不是“点”
+            if tapCount == 1, let up = firstTapUpAt, now - up <= gapMax + tapMax {
+                reset()
+                mute(for: 0.6, from: now)
+                onDoubleTap?()
+            } else {
+                tapCount = 1
+                firstTapUpAt = now
+            }
+        } else {
+            reset()   // 和别的修饰键一起按（比如 ⌥⇧），不算
+        }
+    }
 }
 
 // MARK: - 读选中的文字和所在的句子
@@ -269,7 +363,7 @@ final class ServiceProvider: NSObject {
 enum Collector {
     static func hotKeyPressed() {
         if !Selection.trusted {
-            Toast.show("第一次用快捷键要允许“辅助功能”权限", detail: "系统设置 → 隐私与安全性 → 辅助功能 → 打开 WordNote")
+            Toast.show("收词要先允许“辅助功能”权限", detail: "系统设置 → 隐私与安全性 → 辅助功能 → 打开 WordNote")
             Selection.askTrust()
             return
         }

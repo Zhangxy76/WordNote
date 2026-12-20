@@ -40,7 +40,7 @@ struct WidgetView: View {
 
     private var emptyHint: String {
         switch settings.mode {
-        case .today: return "选中单词按 \(HotKeyCenter.shared.spec.display) 收录"
+        case .today: return "选中单词，\(HotKeyCenter.shared.displayName) 收录"
         case .yesterday: return "昨天没有收词"
         case .all: return "单词书还是空的"
         }

@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var bag = Set<AnyCancellable>()
     private let services = ServiceProvider()
     private var dayTimer: Timer?
+    private var trustTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
@@ -66,6 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         // 全局快捷键
         HotKeyCenter.shared.onPress = { Collector.hotKeyPressed() }
+        DoubleTap.shared.onDoubleTap = { Collector.hotKeyPressed() }
+        DoubleTap.shared.install()
         if !HotKeyCenter.shared.register() {
             Toast.show("快捷键 \(HotKeyCenter.shared.spec.display) 被别的程序占用了", detail: "在 WordNote 设置里换一个")
         }
@@ -85,6 +88,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // 过了半夜，“今天 / 昨天”要换：每分钟让界面重新算一次
         dayTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
             WordStore.shared.objectWillChange.send()
+        }
+
+        // 刚允许了“辅助功能”：重装双击监听，不用重启 App 就能用
+        var wasTrusted = Selection.trusted
+        trustTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+            let now = Selection.trusted
+            if now && !wasTrusted { DoubleTap.shared.install() }
+            wasTrusted = now
         }
     }
 
