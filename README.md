@@ -23,5 +23,5 @@ xcodebuild -project WordNote.xcodeproj -scheme WordNote -configuration Release -
 ```
 
 签名：
-- 自己用的 `WordNote.app` 编译后再用本机的 Apple Development 证书签一次（`codesign --force --deep --sign <证书> WordNote.app`），这样重新编译后“辅助功能”权限不会失效
+- 自己用的：编译后用本机的 Apple Development 证书签一次（`codesign --force --deep --sign <证书> WordNote.app`），再装到 `/Applications/WordNote.app`；这样重新编译后权限不会失效。项目文件夹里不放成品 app（只在 `build/` 里）
 - 发给朋友的 `WordNote.zip` 里是本机临时签名（不带个人证书信息）
