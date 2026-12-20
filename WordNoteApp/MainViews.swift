@@ -419,8 +419,19 @@ struct SettingsView: View {
             }
             Section("桌面组件") {
                 Toggle("显示桌面组件", isOn: $ws.widgetVisible)
-                Toggle("桌面模式（贴在桌面上，别的窗口会盖住它）", isOn: $ws.desktopMode)
-                Toggle("钉住（一直在最前面）", isOn: $ws.pinned).disabled(ws.desktopMode)
+                Picker("固定方式", selection: Binding(get: { ws.windowMode }, set: { ws.windowMode = $0 })) {
+                    ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(ws.windowMode.detail).font(.caption).foregroundStyle(.secondary)
+                LabeledContent("字体大小") {
+                    HStack(spacing: 8) {
+                        Text("A").font(.system(size: 11))
+                        Slider(value: $ws.fontSize, in: WidgetSettings.fontRange, step: 1).frame(width: 160)
+                        Text("A").font(.system(size: 18))
+                        Text("\(Int(ws.fontSize))").monospacedDigit().foregroundStyle(.secondary).frame(width: 22)
+                    }
+                }
                 Picker("背景", selection: $ws.glassLevel) {
                     ForEach(0..<3) { Text(WidgetSettings.glassLevelNames[$0]).tag($0) }
                 }
@@ -430,7 +441,7 @@ struct SettingsView: View {
                         Button("选择壁纸图片…", action: pickWallpaper)
                     }
                 }
-                Text("组件可以拖动、拉大小；右键组件也能改这些。").font(.caption).foregroundStyle(.secondary)
+                Text("组件可以拖动、拉大小；右键组件、或鼠标移到组件上点右上角的小图钉，也能改这些。").font(.caption).foregroundStyle(.secondary)
             }
             Section("其他") {
                 Toggle("开机启动", isOn: Binding(get: { login }, set: { LoginItem.set($0); login = LoginItem.isEnabled }))

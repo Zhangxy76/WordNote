@@ -4,12 +4,18 @@ import SwiftUI
 struct WidgetView: View {
     @ObservedObject private var store = WordStore.shared
     @ObservedObject private var settings = WidgetSettings.shared
+    @State private var hovering = false
 
     var body: some View {
         let words = store.list(settings.mode)
+        let size = settings.fontSize
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 6) {
                 Spacer()
+                // 固定方式的小图钉：平时藏着，鼠标移到组件上才出现（组件尽量干净）
+                WindowModeMenu()
+                    .opacity(hovering ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.15), value: hovering)
                 ModeDots(mode: $settings.mode)
             }
             .padding(.top, 12)
@@ -18,15 +24,15 @@ struct WidgetView: View {
 
             if words.isEmpty {
                 Text(emptyHint)
-                    .font(.system(size: 12))
+                    .font(.system(size: size - 1))
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 16)
                     .padding(.top, 6)
                 Spacer(minLength: 0)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 7) {
-                        ForEach(words) { w in WordLine(word: w) }
+                    LazyVStack(alignment: .leading, spacing: (size * 0.54).rounded()) {
+                        ForEach(words) { w in WordLine(word: w, size: size) }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 14)
@@ -35,6 +41,7 @@ struct WidgetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
+        .onHover { hovering = $0 }
         .contextMenu { WidgetMenu() }
     }
 
@@ -71,18 +78,19 @@ struct ModeDots: View {
 /// 一行：**单词** 意思；点一下弹例句气泡
 struct WordLine: View {
     let word: Word
+    var size: Double = 13
     @State private var show = false
 
     var body: some View {
         (Text(word.text).fontWeight(.semibold) + Text("  ") + Text(word.meaning).foregroundColor(.secondary))
-            .font(.system(size: 13))
+            .font(.system(size: size))
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture { show.toggle() }
             .popover(isPresented: $show, arrowEdge: .leading) {
-                ExampleBubble(word: word)
+                ExampleBubble(word: word, size: size)
             }
     }
 }
@@ -90,17 +98,18 @@ struct WordLine: View {
 /// 例句气泡：来源句 + 自己的句子（系统例句第二版 AI 补）
 struct ExampleBubble: View {
     let word: Word
+    var size: Double = 13
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let s = word.sourceSentence, !s.isEmpty {
                 Highlight.text(s, words: [word.text] + word.forms)
-                    .font(.system(size: 13))
+                    .font(.system(size: size))
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(word.mySentences.indices, id: \.self) { i in
                 Highlight.text(word.mySentences[i], words: [word.text] + word.forms)
-                    .font(.system(size: 13))
+                    .font(.system(size: size))
                     .fixedSize(horizontal: false, vertical: true)
             }
             if (word.sourceSentence ?? "").isEmpty && word.mySentences.isEmpty {
@@ -116,7 +125,7 @@ struct ExampleBubble: View {
             }
         }
         .padding(12)
-        .frame(width: 280, alignment: .leading)
+        .frame(width: 280 + (size - 13) * 14, alignment: .leading)   // 字大了气泡也跟着宽一点
     }
 }
 
@@ -136,16 +145,42 @@ enum Highlight {
     }
 }
 
+/// 组件右上角的小图钉：点开选 贴在桌面 / 钉住 / 游离（和 DailyPlan 一样）
+struct WindowModeMenu: View {
+    @ObservedObject private var s = WidgetSettings.shared
+    var body: some View {
+        Menu {
+            Picker("固定方式", selection: Binding(get: { s.windowMode }, set: { s.windowMode = $0 })) {
+                ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.detail).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: s.windowMode.icon)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("固定方式：\(s.windowMode.title)")
+    }
+}
+
 /// 组件上右键的菜单
 struct WidgetMenu: View {
     @ObservedObject private var s = WidgetSettings.shared
     var body: some View {
         Button("打开 WordNote") { AppDelegate.shared.openMainWindow() }
         Divider()
-        Toggle("钉住（一直在最前面）", isOn: Binding(get: { s.pinned && !s.desktopMode }, set: { v in
-            if v { s.desktopMode = false }; s.pinned = v
-        }))
-        Toggle("桌面模式（贴在桌面上）", isOn: $s.desktopMode)
+        Picker("固定方式", selection: Binding(get: { s.windowMode }, set: { s.windowMode = $0 })) {
+            ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.detail).tag($0) }
+        }
+        Picker("字体大小", selection: $s.fontSize) {
+            ForEach(WidgetSettings.fontPresets, id: \.1) { Text("\($0.0)（\(Int($0.1))）").tag($0.1) }
+            if !WidgetSettings.fontPresets.contains(where: { $0.1 == s.fontSize }) {
+                Text("自定义（\(Int(s.fontSize))）").tag(s.fontSize)
+            }
+        }
         Picker("背景", selection: $s.glassLevel) {
             ForEach(0..<3) { Text(WidgetSettings.glassLevelNames[$0]).tag($0) }
         }

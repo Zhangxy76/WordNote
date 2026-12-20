@@ -12,7 +12,35 @@ struct WordNoteApp: App {
     }
 }
 
-/// 组件窗口的固定方式（和 DailyPlan 一样）
+/// 组件窗口的固定方式（和 DailyPlan 一样三选一）
+enum WidgetWindowMode: String, CaseIterable {
+    case desktop   // 贴在桌面：在桌面背景上，别的窗口会盖住它
+    case pinned    // 钉住：一直在最前面
+    case floating  // 游离：普通窗口，点别的 App 会盖住它，点它又回到前面
+
+    var title: String {
+        switch self {
+        case .desktop: return "贴在桌面"
+        case .pinned: return "钉住"
+        case .floating: return "游离"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .desktop: return "贴在桌面（别的窗口会盖住它）"
+        case .pinned: return "钉住（一直在最前面）"
+        case .floating: return "游离（普通窗口，可以被盖住）"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .desktop: return "menubar.dock.rectangle"
+        case .pinned: return "pin.fill"
+        case .floating: return "pin.slash"
+        }
+    }
+}
+
 final class WidgetSettings: ObservableObject {
     static let shared = WidgetSettings()
     @Published var pinned: Bool { didSet { d.set(pinned, forKey: "pinned"); changed.send() } }
@@ -22,6 +50,23 @@ final class WidgetSettings: ObservableObject {
     /// 玻璃加深：0 系统原样、1 加一点深色、2 再深一些
     @Published var glassLevel: Int { didSet { d.set(glassLevel, forKey: "glassLevel"); changed.send() } }
     static let glassLevelNames = ["像系统小组件", "再暗一点", "很暗（亮色壁纸也看得清）"]
+    /// 组件字号（单词那一行），11–20，默认 13
+    @Published var fontSize: Double { didSet { d.set(fontSize, forKey: "widgetFontSize") } }
+    static let fontRange: ClosedRange<Double> = 11...20
+    static let fontPresets: [(String, Double)] = [("小", 12), ("标准", 13), ("大", 15), ("特大", 17), ("超大", 20)]
+
+    /// 三选一的固定方式（存的还是原来的两个开关，老设置照样能用）
+    var windowMode: WidgetWindowMode {
+        get { desktopMode ? .desktop : (pinned ? .pinned : .floating) }
+        set {
+            objectWillChange.send()
+            switch newValue {
+            case .desktop: desktopMode = true
+            case .pinned: desktopMode = false; pinned = true
+            case .floating: desktopMode = false; pinned = false
+            }
+        }
+    }
     let changed = PassthroughSubject<Void, Never>()
     private let d = UserDefaults.standard
 
@@ -32,6 +77,8 @@ final class WidgetSettings: ObservableObject {
         widgetVisible = d.bool(forKey: "widgetVisible")
         mode = ListMode(rawValue: d.string(forKey: "listMode") ?? "") ?? .today
         glassLevel = d.object(forKey: "glassLevel") as? Int ?? 0
+        let f = d.object(forKey: "widgetFontSize") as? Double ?? 13
+        fontSize = min(max(f, Self.fontRange.lowerBound), Self.fontRange.upperBound)
     }
 }
 
@@ -284,8 +331,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         m.addItem(item("打开 WordNote", #selector(menuOpen)))
         m.addItem(item(s.widgetVisible ? "隐藏桌面组件" : "显示桌面组件", #selector(menuToggleWidget)))
         m.addItem(.separator())
-        m.addItem(item("钉住（一直在最前面）", #selector(menuPin), on: s.pinned && !s.desktopMode))
-        m.addItem(item("桌面模式（贴在桌面上）", #selector(menuDesktop), on: s.desktopMode))
+        for wm in WidgetWindowMode.allCases {
+            let i = item(wm.detail, #selector(menuWindowMode(_:)), on: s.windowMode == wm)
+            i.representedObject = wm.rawValue
+            m.addItem(i)
+        }
+        m.addItem(.separator())
         m.addItem(item("开机启动", #selector(menuLogin), on: LoginItem.isEnabled))
         m.addItem(.separator())
         m.addItem(item("退出 WordNote", #selector(menuQuit), key: "q"))
@@ -296,11 +347,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func menuOpen() { openMainWindow() }
     @objc func menuToggleWidget() { WidgetSettings.shared.widgetVisible.toggle() }
-    @objc private func menuPin() {
-        let s = WidgetSettings.shared
-        if s.desktopMode { s.desktopMode = false; s.pinned = true } else { s.pinned.toggle() }
+    @objc private func menuWindowMode(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let wm = WidgetWindowMode(rawValue: raw) {
+            WidgetSettings.shared.windowMode = wm
+        }
     }
-    @objc private func menuDesktop() { WidgetSettings.shared.desktopMode.toggle() }
     @objc private func menuLogin() { LoginItem.set(!LoginItem.isEnabled); rebuildStatusMenu() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 }
