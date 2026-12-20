@@ -1,0 +1,153 @@
+import SwiftUI
+
+/// 桌面组件：备忘录一样一行一个「单词 意思」，右上角三个小点切 今天 / 昨天 / 全部
+struct WidgetView: View {
+    @ObservedObject private var store = WordStore.shared
+    @ObservedObject private var settings = WidgetSettings.shared
+
+    var body: some View {
+        let words = store.list(settings.mode)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Spacer()
+                ModeDots(mode: $settings.mode)
+            }
+            .padding(.top, 10)
+            .padding(.trailing, 12)
+            .padding(.bottom, 4)
+
+            if words.isEmpty {
+                Text(emptyHint)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                Spacer(minLength: 0)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 7) {
+                        ForEach(words) { w in WordLine(word: w) }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .contextMenu { WidgetMenu() }
+    }
+
+    private var emptyHint: String {
+        switch settings.mode {
+        case .today: return "选中单词按 \(HotKeyCenter.shared.spec.display) 收录"
+        case .yesterday: return "昨天没有收词"
+        case .all: return "单词书还是空的"
+        }
+    }
+}
+
+/// 三个横排小点：实心 = 当前视图，点空心的切换（不要字）
+struct ModeDots: View {
+    @Binding var mode: ListMode
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(ListMode.allCases, id: \.self) { m in
+                Button { mode = m } label: {
+                    Circle()
+                        .fill(m == mode ? Color.primary.opacity(0.75) : Color.clear)
+                        .overlay(Circle().stroke(Color.primary.opacity(0.55), lineWidth: 1))
+                        .frame(width: 6, height: 6)
+                        .padding(4)              // 点的范围大一点，好点中
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(m == .today ? "今天" : (m == .yesterday ? "昨天" : "全部"))
+            }
+        }
+    }
+}
+
+/// 一行：**单词** 意思；点一下弹例句气泡
+struct WordLine: View {
+    let word: Word
+    @State private var show = false
+
+    var body: some View {
+        (Text(word.text).fontWeight(.semibold) + Text("  ") + Text(word.meaning).foregroundColor(.secondary))
+            .font(.system(size: 13))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { show.toggle() }
+            .popover(isPresented: $show, arrowEdge: .leading) {
+                ExampleBubble(word: word)
+            }
+    }
+}
+
+/// 例句气泡：来源句 + 自己的句子（系统例句第二版 AI 补）
+struct ExampleBubble: View {
+    let word: Word
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let s = word.sourceSentence, !s.isEmpty {
+                Highlight.text(s, words: [word.text] + word.forms)
+                    .font(.system(size: 13))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(word.mySentences.indices, id: \.self) { i in
+                Highlight.text(word.mySentences[i], words: [word.text] + word.forms)
+                    .font(.system(size: 13))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if (word.sourceSentence ?? "").isEmpty && word.mySentences.isEmpty {
+                Text("还没有例句")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("在 App 里打开") { AppDelegate.shared.openMainWindow(word: word.id) }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11))
+            }
+        }
+        .padding(12)
+        .frame(width: 280, alignment: .leading)
+    }
+}
+
+/// 把句子里的目标词加粗
+enum Highlight {
+    static func text(_ sentence: String, words: [String]) -> Text {
+        var a = AttributedString(sentence)
+        let targets = Set(words.filter { !$0.isEmpty }.map { $0.lowercased() }).sorted { $0.count > $1.count }
+        for t in targets {
+            var searchStart = a.startIndex
+            while let r = a[searchStart...].range(of: t, options: .caseInsensitive) {
+                a[r].inlinePresentationIntent = .stronglyEmphasized
+                searchStart = r.upperBound
+            }
+        }
+        return Text(a)
+    }
+}
+
+/// 组件上右键的菜单
+struct WidgetMenu: View {
+    @ObservedObject private var s = WidgetSettings.shared
+    var body: some View {
+        Button("打开 WordNote") { AppDelegate.shared.openMainWindow() }
+        Divider()
+        Toggle("钉住（一直在最前面）", isOn: Binding(get: { s.pinned && !s.desktopMode }, set: { v in
+            if v { s.desktopMode = false }; s.pinned = v
+        }))
+        Toggle("桌面模式（贴在桌面上）", isOn: $s.desktopMode)
+        Button("隐藏桌面组件") { s.widgetVisible = false }
+        Divider()
+        Button("退出 WordNote") { NSApp.terminate(nil) }
+    }
+}
