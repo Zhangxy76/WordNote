@@ -174,6 +174,17 @@ final class DoubleTap {
     }
 }
 
+// MARK: - 诊断日志（只记步骤和长度，不记你选中的内容）
+
+enum Diag {
+    static var file: URL { WordStore.folder.appendingPathComponent("debug.log") }
+    static func log(_ s: String) {
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(s)\n"
+        if let h = try? FileHandle(forWritingTo: file) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close() }
+        else { try? line.data(using: .utf8)!.write(to: file) }
+    }
+}
+
 // MARK: - 读选中的文字和所在的句子
 
 enum Selection {
@@ -197,10 +208,13 @@ enum Selection {
     static func grab(completion: @escaping (Grab?) -> Void) {
         let app = NSWorkspace.shared.frontmostApplication
         let appName = app?.localizedName
+        Diag.log("grab front=\(app?.bundleIdentifier ?? "nil") trusted=\(trusted)")
         if let pid = app?.processIdentifier, let r = readAX(pid: pid), !r.text.isEmpty {
+            Diag.log("  AX ok len=\(r.text.count) sentence=\(r.sentence != nil)")
             completion(Grab(text: r.text, sentence: r.sentence, app: appName)); return
         }
         copyViaPasteboard { text in
+            Diag.log("  copy result len=\(text?.count ?? -1)")
             guard let text, !text.isEmpty else { completion(nil); return }
             // 复制到了文字，再试试用辅助功能找句子（有的 App 读得到整段但读不到选中）
             var sentence: String?
@@ -232,14 +246,48 @@ enum Selection {
     private static func focused(pid: pid_t) -> AXUIElement? {
         let appEl = AXUIElementCreateApplication(pid)
         // Chrome / Electron 默认不开放辅助功能树，告诉它“有人要用”
-        AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        guard let f = attr(appEl, kAXFocusedUIElementAttribute) else { return nil }
-        return (f as! AXUIElement)
+        let setErr = AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        if setErr != .success {
+            // 老办法：Chrome 也认这个（打开后它才把网页内容交给辅助功能）
+            AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
+        var v: AnyObject?
+        var err = AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &v)
+        // Chrome 刚被唤醒辅助功能时头几次常常拿不到，最多再等约 1 秒
+        var tries = 0
+        while err != .success && tries < 8 {
+            usleep(130_000); tries += 1
+            err = AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &v)
+        }
+        if tries > 0 { Diag.log("  focused retries=\(tries)") }
+        Diag.log("  focused err=\(err.rawValue) manualAX=\(setErr.rawValue)")
+        if err == .success, let f = v {
+            let el = f as! AXUIElement
+            Diag.log("  role=\(attr(el, kAXRoleAttribute) as? String ?? "?")")
+            return el
+        }
+        // 再退一步：在当前窗口里找网页区域（AXWebArea）
+        if let win = attr(appEl, kAXFocusedWindowAttribute), let web = findWebArea(win as! AXUIElement, depth: 0) {
+            Diag.log("  found AXWebArea in window")
+            return web
+        }
+        return nil
+    }
+
+    /// 在窗口里往下找网页区域（最多找 12 层）
+    private static func findWebArea(_ el: AXUIElement, depth: Int) -> AXUIElement? {
+        if (attr(el, kAXRoleAttribute) as? String) == "AXWebArea" { return el }
+        guard depth < 12, let kids = attr(el, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+        for k in kids { if let w = findWebArea(k, depth: depth + 1) { return w } }
+        return nil
     }
 
     private static func readAX(pid: pid_t) -> (text: String, sentence: String?)? {
         guard trusted, let el = focused(pid: pid) else { return nil }
 
+        var sv: AnyObject?
+        let selErr = AXUIElementCopyAttributeValue(el, kAXSelectedTextAttribute as CFString, &sv)
+        Diag.log("  selectedText err=\(selErr.rawValue) len=\((sv as? String)?.count ?? -1) marker=\(attr(el, "AXSelectedTextMarkerRange") != nil)")
         // 1) 普通文本控件：选中文字 + 整段 + 选中范围
         if let sel = attr(el, kAXSelectedTextAttribute) as? String, !sel.isEmpty {
             var sentence: String?
@@ -261,14 +309,65 @@ enum Selection {
         return nil
     }
 
-    /// 网页里：选中位置所在的那句话
+    /// 网页里：选中位置所在的那句话。浏览器支持的问法不一样，挨个试：
+    /// 句子范围 → 段落范围 → 所在那一行 → 所在文字节点；拿到一段后再切出包含选中词的那句
     private static func webSentence(_ el: AXUIElement) -> String? {
-        guard let marker = attr(el, "AXSelectedTextMarkerRange"),
-              let start = param(el, "AXStartTextMarkerForTextMarkerRange", marker),
-              let sRange = param(el, "AXSentenceTextMarkerRangeForTextMarker", start),
-              let s = param(el, "AXStringForTextMarkerRange", sRange) as? String else { return nil }
-        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty || t.count > 600 ? nil : t
+        guard let marker = attr(el, "AXSelectedTextMarkerRange") else { Diag.log("  sentence: no marker"); return nil }
+        let selected = (param(el, "AXStringForTextMarkerRange", marker) as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let start = param(el, "AXStartTextMarkerForTextMarkerRange", marker) else {
+            Diag.log("  sentence: no start marker, searching page text")
+            return searchTree(el, for: selected)
+        }
+
+        func cut(_ block: String, via: String) -> String? {
+            let t = block.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return nil }
+            if selected.isEmpty { return t.count > 600 ? nil : t }
+            guard let r = t.range(of: selected, options: .caseInsensitive) else { return nil }
+            let s = Sentence.around(t, utf16Range: NSRange(r, in: t))
+            if s != nil { Diag.log("  sentence via \(via)") }
+            return s
+        }
+        for name in ["AXSentenceTextMarkerRangeForTextMarker", "AXParagraphTextMarkerRangeForTextMarker",
+                     "AXLineTextMarkerRangeForTextMarker"] {
+            if let r = param(el, name, start), let s = param(el, "AXStringForTextMarkerRange", r) as? String,
+               let out = cut(s, via: name) { return out }
+        }
+        // 选中位置所在的元素：往上找，直到它的文字里包含选中的词
+        if var node = param(el, "AXUIElementForTextMarker", start) {
+            for _ in 0..<4 {
+                let n = node as! AXUIElement
+                let text = (attr(n, kAXValueAttribute) as? String) ?? (attr(n, kAXTitleAttribute) as? String)
+                    ?? (attr(n, kAXDescriptionAttribute) as? String) ?? ""
+                if let out = cut(text, via: "element") { return out }
+                guard let p = attr(n, kAXParentAttribute) else { break }
+                node = p
+            }
+        }
+        Diag.log("  sentence: marker methods failed, searching page text")
+        return searchTree(el, for: selected)
+    }
+
+    /// 最后一招：在网页的文字节点里找包含选中词的那段（同一页出现多次时取第一个）
+    private static func searchTree(_ root: AXUIElement, for selected: String) -> String? {
+        guard !selected.isEmpty else { return nil }
+        var visited = 0
+        var queue: [AXUIElement] = [root]
+        while !queue.isEmpty, visited < 4000 {
+            let n = queue.removeFirst(); visited += 1
+            if (attr(n, kAXRoleAttribute) as? String) == "AXStaticText",
+               let text = attr(n, kAXValueAttribute) as? String,
+               text.count > selected.count + 10,
+               let r = text.range(of: selected, options: .caseInsensitive) {
+                let s = Sentence.around(text, utf16Range: NSRange(r, in: text))
+                if s != nil { Diag.log("  sentence via tree (\(visited) nodes)") }
+                return s
+            }
+            if let kids = attr(n, kAXChildrenAttribute) as? [AXUIElement] { queue.append(contentsOf: kids) }
+        }
+        Diag.log("  sentence: tree search found nothing (\(visited) nodes)")
+        return nil
     }
 
     /// 只知道选中的词时：在当前控件的整段文字里找这个词所在的句子
@@ -292,6 +391,9 @@ enum Selection {
             return d
         }
         let before = pb.changeCount
+        let canPost = CGPreflightPostEventAccess()
+        Diag.log("  posting cmd+C, preflightPost=\(canPost)")
+        if !canPost { _ = CGRequestPostEventAccess() }   // 让系统弹出授权（或把 WordNote 列进对应的权限里）
         let src = CGEventSource(stateID: .combinedSessionState)
         // 用户可能还按着快捷键的修饰键，等手松开一点再发
         let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: true)
@@ -365,12 +467,12 @@ final class ServiceProvider: NSObject {
 enum Collector {
     static func hotKeyPressed() {
         if !Selection.trusted {
-            Toast.show("收词要先允许“辅助功能”权限", detail: "系统设置 → 隐私与安全性 → 辅助功能 → 打开 WordNote")
+            Toast.show("收词要先给 WordNote 权限", detail: "系统设置 → 隐私与安全性 → 系统与 App 保护覆盖")
             Selection.askTrust()
             return
         }
         Selection.grab { g in
-            guard let g else { Toast.show("没取到选中的文字", detail: "这个 App 读不到时，试试右键 → 加入单词书"); return }
+            guard let g else { Toast.show("没取到选中的文字", detail: "把这个 App 加进 WordNote 的可控制列表，或右键 → 加入单词书"); return }
             collect(g.text, sentence: g.sentence, app: g.app)
         }
     }
@@ -379,25 +481,27 @@ enum Collector {
         guard TextClean.looksLikeWord(raw) else {
             Toast.show("选中的太长了", detail: "只收单词或短语（6 个词以内）"); return
         }
+        // 收到了：只闪一个很小的一行，意思去组件里看
         switch WordStore.shared.collect(selected: raw, sentence: sentence, app: app) {
-        case .added(let w): Toast.show("✓ \(w.text)", detail: w.meaning.isEmpty ? "已收录（词典里没查到意思，可以在 App 里补）" : w.meaning)
-        case .bumped(let w): Toast.show("↑ \(w.text)", detail: "已经在单词书里，顶到今天")
+        case .added(let w): Toast.show("✓ \(w.text)")
+        case .bumped(let w): Toast.show("↑ \(w.text)")
         }
     }
 }
 
-/// 屏幕上闪一下的小提示（不抢焦点）
+/// 屏幕上闪一下的小提示（不抢焦点、点不到、不挡操作）
+/// 收词成功：一行小字，1.2 秒淡出；出错：多一行小字说明，2.5 秒
 enum Toast {
     private static var panel: NSPanel?
     private static var hideWork: DispatchWorkItem?
 
-    static func show(_ title: String, detail: String) {
+    static func show(_ title: String, detail: String? = nil) {
         let p = panel ?? {
             let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             p.level = .statusBar
             p.isOpaque = false
             p.backgroundColor = .clear
-            p.hasShadow = true
+            p.hasShadow = false
             p.ignoresMouseEvents = true
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             panel = p
@@ -405,15 +509,20 @@ enum Toast {
         }()
         let v = NSVisualEffectView()
         v.material = .hudWindow; v.state = .active; v.blendingMode = .behindWindow
-        v.wantsLayer = true; v.layer?.cornerRadius = 10; v.layer?.masksToBounds = true
+        v.wantsLayer = true; v.layer?.cornerRadius = 6; v.layer?.masksToBounds = true
         let t = NSTextField(labelWithString: title)
-        t.font = .systemFont(ofSize: 13, weight: .semibold)
-        let d = NSTextField(labelWithString: detail)
-        d.font = .systemFont(ofSize: 12); d.textColor = .secondaryLabelColor
-        d.lineBreakMode = .byTruncatingTail
-        let stack = NSStackView(views: [t, d])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 2
-        stack.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        t.font = .systemFont(ofSize: 11, weight: .medium)
+        t.lineBreakMode = .byTruncatingTail
+        var views: [NSView] = [t]
+        if let detail {
+            let d = NSTextField(labelWithString: detail)
+            d.font = .systemFont(ofSize: 10); d.textColor = .secondaryLabelColor
+            d.lineBreakMode = .byTruncatingTail
+            views.append(d)
+        }
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 1
+        stack.edgeInsets = NSEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
         stack.translatesAutoresizingMaskIntoConstraints = false
         v.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -421,23 +530,24 @@ enum Toast {
             stack.topAnchor.constraint(equalTo: v.topAnchor), stack.bottomAnchor.constraint(equalTo: v.bottomAnchor)])
         p.contentView = v
         let size = stack.fittingSize
-        let w = min(max(size.width, 160), 380)
-        // 放在鼠标旁边
+        let w = min(size.width, 320)
+        // 放在鼠标右下方一点，不挡住刚选中的词
         let m = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(m) } ?? NSScreen.main
-        var origin = NSPoint(x: m.x + 14, y: m.y - size.height - 14)
+        var origin = NSPoint(x: m.x + 12, y: m.y - size.height - 18)
         if let f = screen?.visibleFrame {
-            origin.x = min(max(origin.x, f.minX + 8), f.maxX - w - 8)
-            origin.y = min(max(origin.y, f.minY + 8), f.maxY - size.height - 8)
+            origin.x = min(max(origin.x, f.minX + 6), f.maxX - w - 6)
+            origin.y = min(max(origin.y, f.minY + 6), f.maxY - size.height - 6)
         }
         p.setFrame(NSRect(x: origin.x, y: origin.y, width: w, height: size.height), display: true)
-        p.alphaValue = 1
+        p.alphaValue = 0.92
         p.orderFrontRegardless()
         hideWork?.cancel()
         let work = DispatchWorkItem {
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; p.animator().alphaValue = 0 }) { p.orderOut(nil) }
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; p.animator().alphaValue = 0 }) { p.orderOut(nil) }
         }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (detail == nil ? 1.2 : 2.5), execute: work)
     }
 }
+
