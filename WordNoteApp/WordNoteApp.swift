@@ -19,6 +19,9 @@ final class WidgetSettings: ObservableObject {
     @Published var desktopMode: Bool { didSet { d.set(desktopMode, forKey: "desktopMode"); changed.send() } }
     @Published var widgetVisible: Bool { didSet { d.set(widgetVisible, forKey: "widgetVisible"); changed.send() } }
     @Published var mode: ListMode { didSet { d.set(mode.rawValue, forKey: "listMode") } }
+    /// 玻璃加深：0 系统原样、1 加一点深色、2 再深一些
+    @Published var glassLevel: Int { didSet { d.set(glassLevel, forKey: "glassLevel"); changed.send() } }
+    static let glassLevelNames = ["系统原样（像小组件）", "加一点深色", "再深一些（亮色背景也看得清）"]
     let changed = PassthroughSubject<Void, Never>()
     private let d = UserDefaults.standard
 
@@ -28,6 +31,7 @@ final class WidgetSettings: ObservableObject {
         desktopMode = d.bool(forKey: "desktopMode")
         widgetVisible = d.bool(forKey: "widgetVisible")
         mode = ListMode(rawValue: d.string(forKey: "listMode") ?? "") ?? .today
+        glassLevel = d.object(forKey: "glassLevel") as? Int ?? 0
     }
 }
 
@@ -115,39 +119,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let rect = NSRect(x: screen.maxX - size.width - 24, y: screen.maxY - size.height - 24, width: size.width, height: size.height)
         let p = WidgetPanel(contentRect: rect,
-                            styleMask: [.titled, .fullSizeContentView, .resizable, .nonactivatingPanel],
+                            // 和系统桌面小组件一样：没有窗框（带标题栏的窗口被点中时系统会套一层玻璃窗框）
+                            styleMask: [.borderless, .resizable, .nonactivatingPanel],
                             backing: .buffered, defer: false)
-        p.titleVisibility = .hidden
-        p.titlebarAppearsTransparent = true
-        [.closeButton, .miniaturizeButton, .zoomButton].forEach { p.standardWindowButton($0)?.isHidden = true }
         p.isMovableByWindowBackground = true
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
+        p.becomesKeyOnlyIfNeeded = true                 // 点单词、拖动都不变成当前窗口，玻璃保持小组件的样子
+        p.appearance = NSAppearance(named: .darkAqua)   // 白字，跟系统小组件一样
         p.minSize = NSSize(width: 180, height: 120)
         p.setFrameAutosaveName("WordNoteWidget")
 
-        let fx = NSVisualEffectView()
-        fx.material = .popover
-        fx.state = .active
-        fx.blendingMode = .behindWindow
-        fx.wantsLayer = true
-        fx.layer?.cornerRadius = 14
-        fx.layer?.masksToBounds = true
+        let container = NSView()
+        let glass = Self.makeGlass()
+        glass.frame = container.bounds
+        glass.autoresizingMask = [.width, .height]
+        container.addSubview(glass)
+        widgetGlass = glass
         let host = NSHostingView(rootView: WidgetView())
-        host.translatesAutoresizingMaskIntoConstraints = false
-        fx.addSubview(host)
-        NSLayoutConstraint.activate([
-            host.leadingAnchor.constraint(equalTo: fx.leadingAnchor), host.trailingAnchor.constraint(equalTo: fx.trailingAnchor),
-            host.topAnchor.constraint(equalTo: fx.topAnchor), host.bottomAnchor.constraint(equalTo: fx.bottomAnchor)])
-        p.contentView = fx
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        p.contentView = container
+        applyGlassTint()
         widget = p
         applyWidgetMode()
     }
 
+    private var widgetGlass: NSView?
+
+    /// 玻璃：macOS 26 起用系统的“清透玻璃”（和桌面小组件一样，DailyPlan 也是这个），更早的系统退回深色毛玻璃
+    private static func makeGlass() -> NSView {
+        if #available(macOS 26.0, *) {
+            let g = NSGlassEffectView()
+            g.style = .clear
+            g.cornerRadius = 22
+            // 点住、拖动时不要切成“按下去”的玻璃效果（macOS 27 才有的属性，运行时判断）
+            let setter = NSSelectorFromString("setEffectIsInteractive:")
+            if g.responds(to: setter) { g.setValue(false, forKey: "effectIsInteractive") }
+            return g
+        }
+        let v = NSVisualEffectView()
+        v.material = .hudWindow
+        v.blendingMode = .behindWindow
+        v.state = .active
+        v.wantsLayer = true
+        v.layer?.cornerRadius = 22
+        v.layer?.masksToBounds = true
+        return v
+    }
+
+    /// 玻璃底下的深色：0 系统原样（像小组件）、1 加一点、2 再深一些（背后很亮时字更清楚）
+    func applyGlassTint() {
+        guard let glass = widgetGlass else { return }
+        let alpha: CGFloat = [0, 0.28, 0.5][max(0, min(2, WidgetSettings.shared.glassLevel))]
+        let tint = NSColor(white: 0.08, alpha: alpha)
+        if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
+            g.tintColor = tint
+        } else {
+            glass.wantsLayer = true
+            glass.layer?.backgroundColor = tint.cgColor
+        }
+        widget?.invalidateShadow()
+    }
+
     private func applyWidgetMode() {
+        applyGlassTint()
         let s = WidgetSettings.shared
         guard let p = widget else { return }
         if s.desktopMode {

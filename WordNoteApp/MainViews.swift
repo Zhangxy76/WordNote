@@ -420,6 +420,9 @@ struct SettingsView: View {
                 Toggle("显示桌面组件", isOn: $ws.widgetVisible)
                 Toggle("桌面模式（贴在桌面上，别的窗口会盖住它）", isOn: $ws.desktopMode)
                 Toggle("钉住（一直在最前面）", isOn: $ws.pinned).disabled(ws.desktopMode)
+                Picker("背景", selection: $ws.glassLevel) {
+                    ForEach(0..<3) { Text(WidgetSettings.glassLevelNames[$0]).tag($0) }
+                }
                 Text("组件可以拖动、拉大小；右键组件也能改这些。").font(.caption).foregroundStyle(.secondary)
             }
             Section("其他") {

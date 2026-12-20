@@ -12,9 +12,9 @@ struct WidgetView: View {
                 Spacer()
                 ModeDots(mode: $settings.mode)
             }
-            .padding(.top, 10)
-            .padding(.trailing, 12)
-            .padding(.bottom, 4)
+            .padding(.top, 12)
+            .padding(.trailing, 14)
+            .padding(.bottom, 2)
 
             if words.isEmpty {
                 Text(emptyHint)
@@ -146,6 +146,9 @@ struct WidgetMenu: View {
             if v { s.desktopMode = false }; s.pinned = v
         }))
         Toggle("桌面模式（贴在桌面上）", isOn: $s.desktopMode)
+        Picker("背景", selection: $s.glassLevel) {
+            ForEach(0..<3) { Text(WidgetSettings.glassLevelNames[$0]).tag($0) }
+        }
         Button("隐藏桌面组件") { s.widgetVisible = false }
         Divider()
         Button("退出 WordNote") { NSApp.terminate(nil) }
