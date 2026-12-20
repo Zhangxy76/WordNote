@@ -96,14 +96,19 @@ means            方法，手段
 
 ```
 ~/Library/Application Support/WordNote/
-├── words.json      单词本（单词、意思、来源句、来源 App、收录和最近遇到的时间、自己的句子）
+├── words.store     单词本数据库（SwiftData，底层是 SQLite；旁边的 -shm / -wal 是它的临时文件）
 ├── dicts/          导入的词库（转换成本地 SQLite 数据库）和词典列表 dicts.json
 └── wallpaper.*     设置里选的壁纸图片（选过才有）
 ```
 
-「今天 / 昨天」按**最近一次遇到的时间**分：今天新收的和今天又遇到的都算今天。
+每个词存一条：单词、意思、意思来自哪本词典、收到过的写法、来源句、来源 App、第一次收的时间、最近一次遇到的时间、遇到过几次、自己加的句子。
 
-想备份或换电脑，复制这个文件夹就行。
+- 「今天 / 昨天」按**最近一次遇到的时间**分：今天新收的和今天又遇到的都算今天
+- 改一个词只写这一条，写到一半断电也不会把整个单词本写坏
+- **老版本升级**：以前的单词本是 `words.json`。第一次打开新版时会自动导进数据库，原文件改名成 `words.json.bak` 留作备份
+- 数据库万一打不开，会退回用 `words.json`，保证词不丢
+
+想备份或换电脑，先退出 WordNote，再复制整个文件夹。
 
 ---
 
@@ -146,7 +151,7 @@ macOS 的权限是跟着 App 签名记的：
 | `WordNoteApp/WallpaperBackdrop.swift` | 组件背景：截取壁纸对应的那一块，模糊、压暗 |
 | `WordNoteApp/MainViews.swift` | App 主窗口：单词本、单词详情、故事入口、词典管理、设置 |
 | `WordNoteApp/Capture.swift` | 收词：双击按键识别、组合键、读选中文字和来源句、右键服务、小提示 |
-| `WordNoteApp/WordStore.swift` | 单词本数据，今天 / 昨天 / 全部的筛选 |
+| `WordNoteApp/WordStore.swift` | 单词本数据（SwiftData 数据库、从老 JSON 自动迁移），今天 / 昨天 / 全部的筛选 |
 | `WordNoteApp/Dictionary.swift` | 词典查询、变形还原、意思压缩 |
 | `WordNoteApp/DictImporter.swift` | 导入 MDict `.mdx`（含 RIPEMD-128 解密）和文本词表 |
 | `WordNoteApp/ecdict.db` | 内置词典（SQLite） |

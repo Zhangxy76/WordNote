@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import SwiftData
 
 /// 单词本里的一个词
 struct Word: Codable, Identifiable, Hashable {
@@ -25,6 +26,40 @@ struct Word: Codable, Identifiable, Hashable {
     var mySentences: [String] = []
 }
 
+/// 数据库里存的一条（字段和 Word 一一对应）
+@Model
+final class WordRecord {
+    @Attribute(.unique) var id: UUID
+    var text: String
+    var meaning: String
+    var dictName: String?
+    var forms: [String]
+    var sourceSentence: String?
+    var sourceApp: String?
+    var addedAt: Date
+    var lastSeenAt: Date
+    var seenCount: Int
+    var mySentences: [String]
+
+    init(_ w: Word) {
+        id = w.id; text = w.text; meaning = w.meaning; dictName = w.dictName; forms = w.forms
+        sourceSentence = w.sourceSentence; sourceApp = w.sourceApp; addedAt = w.addedAt
+        lastSeenAt = w.lastSeenAt; seenCount = w.seenCount; mySentences = w.mySentences
+    }
+
+    func apply(_ w: Word) {
+        text = w.text; meaning = w.meaning; dictName = w.dictName; forms = w.forms
+        sourceSentence = w.sourceSentence; sourceApp = w.sourceApp; addedAt = w.addedAt
+        lastSeenAt = w.lastSeenAt; seenCount = w.seenCount; mySentences = w.mySentences
+    }
+
+    var word: Word {
+        Word(id: id, text: text, meaning: meaning, dictName: dictName, forms: forms,
+             sourceSentence: sourceSentence, sourceApp: sourceApp, addedAt: addedAt,
+             lastSeenAt: lastSeenAt, seenCount: seenCount, mySentences: mySentences)
+    }
+}
+
 /// 组件的三个视图
 enum ListMode: String, CaseIterable {
     case today, yesterday, all
@@ -35,28 +70,96 @@ final class WordStore: ObservableObject {
 
     @Published private(set) var words: [Word] = []
 
+    /// 数据文件夹。测试时可以用环境变量 WORDNOTE_DATA_DIR 指到别的地方，不碰真数据
     static var folder: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("WordNote", isDirectory: true)
+        let dir: URL
+        if let custom = ProcessInfo.processInfo.environment["WORDNOTE_DATA_DIR"], !custom.isEmpty {
+            dir = URL(fileURLWithPath: custom, isDirectory: true)
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            dir = base.appendingPathComponent("WordNote", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
-    private var file: URL { Self.folder.appendingPathComponent("words.json") }
+    /// SwiftData 数据库（底层是 SQLite）
+    static var storeFile: URL { folder.appendingPathComponent("words.store") }
+    /// 老版本的 JSON 文件：第一次打开新版时自动导进数据库，然后改名成 words.json.bak 留作备份
+    private var jsonFile: URL { Self.folder.appendingPathComponent("words.json") }
 
-    private init() { load() }
+    private var context: ModelContext?
+
+    private init() {
+        do {
+            let config = ModelConfiguration(url: Self.storeFile)
+            let container = try ModelContainer(for: WordRecord.self, configurations: config)
+            let ctx = ModelContext(container)
+            ctx.autosaveEnabled = false          // 每次改完马上自己存，不等系统
+            context = ctx
+        } catch {
+            // 数据库打不开（极少见）：退回老的 JSON 文件，保证词不丢
+            Diag.log("SwiftData open failed: \(error) → fallback JSON")
+            context = nil
+        }
+        load()
+    }
 
     // MARK: 读写
 
     private func load() {
-        guard let data = try? Data(contentsOf: file) else { return }
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        if let list = try? dec.decode([Word].self, from: data) { words = list }
+        guard let ctx = context else { words = loadJSON() ?? []; return }
+        let records = (try? ctx.fetch(FetchDescriptor<WordRecord>())) ?? []
+        words = records.map(\.word)
+        if records.isEmpty { migrateFromJSON() }
     }
 
-    private func save() {
+    /// 老版本的 words.json → 数据库（只在数据库是空的时候做一次）
+    private func migrateFromJSON() {
+        guard let ctx = context, let list = loadJSON(), !list.isEmpty else { return }
+        for w in list { ctx.insert(WordRecord(w)) }
+        do {
+            try ctx.save()
+            words = list
+            let bak = Self.folder.appendingPathComponent("words.json.bak")
+            try? FileManager.default.removeItem(at: bak)
+            try? FileManager.default.moveItem(at: jsonFile, to: bak)
+            Diag.log("migrated \(list.count) words from words.json")
+        } catch {
+            ctx.rollback()
+            Diag.log("migration failed: \(error)")
+        }
+    }
+
+    private func loadJSON() -> [Word]? {
+        guard let data = try? Data(contentsOf: jsonFile) else { return nil }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        return try? dec.decode([Word].self, from: data)
+    }
+
+    private func saveJSON() {
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(words) { try? data.write(to: file, options: .atomic) }
+        if let data = try? enc.encode(words) { try? data.write(to: jsonFile, options: .atomic) }
+    }
+
+    private func record(_ id: UUID) -> WordRecord? {
+        guard let ctx = context else { return nil }
+        var d = FetchDescriptor<WordRecord>(predicate: #Predicate { $0.id == id })
+        d.fetchLimit = 1
+        return try? ctx.fetch(d).first
+    }
+
+    /// 存一个词（新加或改过的）：数据库里只写这一条
+    private func persist(_ w: Word) {
+        guard let ctx = context else { saveJSON(); return }
+        if let r = record(w.id) { r.apply(w) } else { ctx.insert(WordRecord(w)) }
+        do { try ctx.save() } catch { Diag.log("save failed: \(error)") }
+    }
+
+    private func persistDelete(_ id: UUID) {
+        guard let ctx = context else { saveJSON(); return }
+        if let r = record(id) { ctx.delete(r) }
+        do { try ctx.save() } catch { Diag.log("delete failed: \(error)") }
     }
 
     // MARK: 收词
@@ -84,25 +187,25 @@ final class WordStore: ObservableObject {
             }
             if words[i].meaning.isEmpty, let h = hit { words[i].meaning = h.short; words[i].dictName = h.dictName }
             let w = words[i]
-            save()
+            persist(w)
             return .bumped(w)
         }
         let w = Word(text: text, meaning: hit?.short ?? "", dictName: hit?.dictName, forms: [selected],
                      sourceSentence: sentence, sourceApp: app, addedAt: now, lastSeenAt: now)
         words.append(w)
-        save()
+        persist(w)
         return .added(w)
     }
 
     func update(_ w: Word) {
         guard let i = words.firstIndex(where: { $0.id == w.id }) else { return }
         words[i] = w
-        save()
+        persist(w)
     }
 
     func delete(_ id: UUID) {
         words.removeAll { $0.id == id }
-        save()
+        persistDelete(id)
     }
 
     func word(_ id: UUID?) -> Word? {
