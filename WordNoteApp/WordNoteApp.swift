@@ -21,7 +21,7 @@ final class WidgetSettings: ObservableObject {
     @Published var mode: ListMode { didSet { d.set(mode.rawValue, forKey: "listMode") } }
     /// 玻璃加深：0 系统原样、1 加一点深色、2 再深一些
     @Published var glassLevel: Int { didSet { d.set(glassLevel, forKey: "glassLevel"); changed.send() } }
-    static let glassLevelNames = ["系统原样（像小组件）", "加一点深色", "再深一些（亮色背景也看得清）"]
+    static let glassLevelNames = ["像系统小组件", "再暗一点", "很暗（亮色壁纸也看得清）"]
     let changed = PassthroughSubject<Void, Never>()
     private let d = UserDefaults.standard
 
@@ -94,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // 过了半夜，“今天 / 昨天”要换：每分钟让界面重新算一次
         dayTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
             WordStore.shared.objectWillChange.send()
+            AppDelegate.shared.applyGlassTint()   // 换了壁纸也跟着变
         }
 
         // 刚允许了“辅助功能”：重装双击监听，不用重启 App 就能用
@@ -134,6 +135,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.setFrameAutosaveName("WordNoteWidget")
 
         let container = NSView()
+        // 最底下：壁纸那一块（桌面模式用）
+        let backdrop = WallpaperBackdrop(frame: container.bounds)
+        backdrop.autoresizingMask = [.width, .height]
+        container.addSubview(backdrop)
+        widgetBackdrop = backdrop
+        // 压暗的一层（盖在壁纸上）
+        let shade = NSView(frame: container.bounds)
+        shade.autoresizingMask = [.width, .height]
+        shade.wantsLayer = true
+        shade.layer?.cornerRadius = 22
+        shade.layer?.cornerCurve = .continuous
+        container.addSubview(shade)
+        widgetShade = shade
+        // 不在桌面模式时（背后可能是别的窗口）：系统玻璃
         let glass = Self.makeGlass()
         glass.frame = container.bounds
         glass.autoresizingMask = [.width, .height]
@@ -144,6 +159,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         host.autoresizingMask = [.width, .height]
         container.addSubview(host)
         p.contentView = container
+        // 挪动、拉大小、换桌面、换显示器：重画背后的壁纸
+        for n in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
+            NotificationCenter.default.addObserver(forName: n, object: p, queue: .main) { [weak self] _ in self?.applyGlassTint() }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.applyGlassTint() }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.applyGlassTint() }
         applyGlassTint()
         widget = p
         applyWidgetMode()
@@ -151,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var widgetGlass: NSView?
 
-    /// 玻璃：macOS 26 起用系统的“清透玻璃”（和桌面小组件一样，DailyPlan 也是这个），更早的系统退回深色毛玻璃
+    /// 背景：像系统桌面小组件——系统清透玻璃（会模糊后面的壁纸）+ 一层压暗，边上细亮边由玻璃自己画
     private static func makeGlass() -> NSView {
         if #available(macOS 26.0, *) {
             let g = NSGlassEffectView()
@@ -172,16 +193,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return v
     }
 
-    /// 玻璃底下的深色：0 系统原样（像小组件）、1 加一点、2 再深一些（背后很亮时字更清楚）
+    private var widgetBackdrop: WallpaperBackdrop?
+    private var widgetShade: NSView?
+
+    /// 背景：桌面模式用“壁纸那一块 + 轻模糊 + 压暗”（和系统小组件一样）；别的模式或读不到壁纸时用系统玻璃 + 压暗
+    /// 压暗程度：0 像系统小组件（默认）、1 再暗一点、2 很暗（背后很亮时字更清楚）
     func applyGlassTint() {
-        guard let glass = widgetGlass else { return }
-        let alpha: CGFloat = [0, 0.28, 0.5][max(0, min(2, WidgetSettings.shared.glassLevel))]
-        let tint = NSColor(white: 0.08, alpha: alpha)
-        if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
-            g.tintColor = tint
+        guard let glass = widgetGlass, let backdrop = widgetBackdrop, let shade = widgetShade else { return }
+        let level = max(0, min(2, WidgetSettings.shared.glassLevel))
+        let useWallpaper = WidgetSettings.shared.desktopMode && backdrop.refresh()
+        backdrop.isHidden = !useWallpaper
+        shade.isHidden = !useWallpaper
+        glass.isHidden = useWallpaper
+        if useWallpaper {
+            shade.layer?.backgroundColor = NSColor(white: 0.02, alpha: [0.26, 0.40, 0.56][level]).cgColor
         } else {
-            glass.wantsLayer = true
-            glass.layer?.backgroundColor = tint.cgColor
+            let tint = NSColor(white: 0.03, alpha: [0.38, 0.52, 0.66][level])
+            if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
+                g.tintColor = tint
+            } else {
+                glass.wantsLayer = true
+                glass.layer?.backgroundColor = tint.cgColor
+            }
         }
         widget?.invalidateShadow()
     }

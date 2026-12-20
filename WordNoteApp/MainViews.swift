@@ -423,6 +423,12 @@ struct SettingsView: View {
                 Picker("背景", selection: $ws.glassLevel) {
                     ForEach(0..<3) { Text(WidgetSettings.glassLevelNames[$0]).tag($0) }
                 }
+                LabeledContent("桌面模式背景用的壁纸") {
+                    HStack {
+                        Text(wallpaperStatus).font(.caption).foregroundStyle(.secondary)
+                        Button("选择壁纸图片…", action: pickWallpaper)
+                    }
+                }
                 Text("组件可以拖动、拉大小；右键组件也能改这些。").font(.caption).foregroundStyle(.secondary)
             }
             Section("其他") {
@@ -435,6 +441,22 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .onReceive(timer) { _ in trusted = Selection.trusted }
         .onDisappear { stopRecording() }
+    }
+
+    private var wallpaperStatus: String {
+        if WallpaperBackdrop.systemWallpaperReadable() { return "自动用当前壁纸" }
+        if WallpaperBackdrop.savedCopy != nil { return "用你选的图片" }
+        return "读不到壁纸文件（原图被删了），先选一下"
+    }
+
+    private func pickWallpaper() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.image]
+        p.message = "选你现在用的桌面壁纸图片（组件背景会取这张图上被挡住的那一块）"
+        guard p.runModal() == .OK, let url = p.url else { return }
+        try? WallpaperBackdrop.saveCopy(from: url)
+        AppDelegate.shared.applyGlassTint()
+        ws.objectWillChange.send()
     }
 
     private func startRecording() {
