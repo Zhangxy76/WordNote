@@ -78,6 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         // 第一次打开：开机启动、请求辅助功能权限、打开 App 说明怎么用
         let d = UserDefaults.standard
+        // 开着开机启动的话，每次都按当前 App 位置重新登记（挪到“应用程序”后也跟着走）
+        if d.bool(forKey: "launchedBefore"), LoginItem.isEnabled { LoginItem.set(true) }
         if !d.bool(forKey: "launchedBefore") {
             d.set(true, forKey: "launchedBefore")
             LoginItem.set(true)
