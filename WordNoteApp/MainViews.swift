@@ -43,7 +43,7 @@ struct MainView: View {
 struct WordBookView: View {
     @ObservedObject private var store = WordStore.shared
     @ObservedObject private var nav = MainNav.shared
-    @State private var mode: ListMode = .all
+    @State private var mode: ListMode = .today
     @State private var search = ""
     @State private var newWord = ""
 
@@ -289,7 +289,8 @@ struct DictsView: View {
             Text("词典").font(.title2.bold())
             Text("收词时从上往下查，第一本查到的意思显示在组件上；单词详情里会列出所有开着的词典。可以像欧陆词典一样导入自己下载的词库：MDict（.mdx）或文本词表（.txt / .csv，每行“单词 + Tab 或逗号 + 意思”）。")
                 .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(nil)
+                .frame(maxWidth: 520, alignment: .leading)   // 限宽自动换行，不然这一段想排成一行，整页要 1000 多宽
 
             List {
                 ForEach(Array(dm.sources.enumerated()), id: \.element.id) { i, s in

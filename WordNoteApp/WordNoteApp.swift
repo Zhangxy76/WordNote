@@ -249,8 +249,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                              backing: .buffered, defer: false)
             w.title = "WordNote"
             w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: MainView())
-            w.minSize = NSSize(width: 640, height: 420)
+            let host = NSHostingView(rootView: MainView())
+            host.sizingOptions = []      // 窗口大小由你自己拖，不跟着页面内容（比如词典页）突然变大变小
+            w.contentView = host
+            w.minSize = NSSize(width: 800, height: 480)   // 侧边栏 + 最宽的一页（词典约 560）都放得下
             w.setFrameAutosaveName("WordNoteMain")
             if !w.setFrameUsingName("WordNoteMain") { w.center() }
             w.delegate = self
