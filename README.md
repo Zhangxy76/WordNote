@@ -22,4 +22,6 @@ macOS 桌面单词组件。看文章时选中单词 → 一键收进单词书 �
 xcodebuild -project WordNote.xcodeproj -scheme WordNote -configuration Release -derivedDataPath build ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO build
 ```
 
-没有苹果开发者账号，用的是本机临时签名；每次重新编译后，系统的“辅助功能”权限可能要重新勾一次。
+签名：
+- 自己用的 `WordNote.app` 编译后再用本机的 Apple Development 证书签一次（`codesign --force --deep --sign <证书> WordNote.app`），这样重新编译后“辅助功能”权限不会失效
+- 发给朋友的 `WordNote.zip` 里是本机临时签名（不带个人证书信息）

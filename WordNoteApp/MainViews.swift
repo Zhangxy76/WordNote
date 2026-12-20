@@ -399,7 +399,7 @@ struct SettingsView: View {
                 if let hotkeyError { Text(hotkeyError).font(.caption).foregroundStyle(.red) }
                 Text(trigger == .combo
                      ? "在任何地方选中单词或短语，按组合键就收进单词书，意思和所在的句子自动补上。"
-                     : "在任何地方选中单词或短语，左手连按两下 \(trigger == .doubleOption ? "⌥ Option" : "⌘ Command")（快一点、单独按）就收进单词书，意思和所在的句子自动补上。")
+                     : "在任何地方选中单词或短语，左手连按两下 \(trigger.title.replacingOccurrences(of: "双击 ", with: ""))（快一点、单独按）就收进单词书，意思和所在的句子自动补上。")
                     .font(.caption).foregroundStyle(.secondary)
                 LabeledContent("右键菜单") {
                     Text("选中文字 → 右键 → 加入单词书（有的 App 里在“服务”子菜单里）")

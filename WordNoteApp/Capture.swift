@@ -58,7 +58,7 @@ final class HotKeyCenter {
 
     /// 收词按键：双击 ⌥（默认）/ 双击 ⌘ / 组合键
     var trigger: TriggerMode {
-        get { TriggerMode(rawValue: UserDefaults.standard.string(forKey: "triggerMode") ?? "") ?? .doubleOption }
+        get { TriggerMode(rawValue: UserDefaults.standard.string(forKey: "triggerMode") ?? "") ?? .doubleControl }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "triggerMode"); register() }
     }
 
@@ -90,9 +90,10 @@ final class HotKeyCenter {
 }
 
 enum TriggerMode: String, CaseIterable {
-    case doubleOption, doubleCommand, combo
+    case doubleControl, doubleOption, doubleCommand, combo
     var title: String {
         switch self {
+        case .doubleControl: "双击 ⌃ Control"
         case .doubleOption: "双击 ⌥ Option"
         case .doubleCommand: "双击 ⌘ Command"
         case .combo: "组合键"
@@ -100,7 +101,7 @@ enum TriggerMode: String, CaseIterable {
     }
 }
 
-/// 双击修饰键收词：单独按一下 ⌥（或 ⌘）松开，0.35 秒内再按一下松开 → 收词。
+/// 双击修饰键收词：单独按一下 ⌃（或 ⌥ / ⌘）松开，0.35 秒内再按一下松开 → 收词。
 /// 中间按了别的键、同时按了别的修饰键、按住不放，都不算。左右两边的键都行。
 /// 要“辅助功能”权限才收得到别的 App 里的按键（和读选中文字是同一个权限）。
 final class DoubleTap {
@@ -136,6 +137,7 @@ final class DoubleTap {
     private func handle(_ e: NSEvent) {
         let target: NSEvent.ModifierFlags
         switch HotKeyCenter.shared.trigger {
+        case .doubleControl: target = .control
         case .doubleOption: target = .option
         case .doubleCommand: target = .command
         case .combo: return
