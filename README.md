@@ -1,27 +1,174 @@
 # WordNote
 
-macOS 桌面单词组件。看文章时选中单词 → 一键收进单词书 → 桌面上像备忘录一样一行一行复习，点单词弹例句。
+一个 macOS 桌面单词本。看文章、刷题时在任何 App 里选中一个单词或短语，**连按两下 ⌃ Control** 就收进单词书，中文意思和它所在的那句话都自动补好。桌面上的小组件像备忘录一样一行一行排着复习，点单词弹出例句。
 
-需求以 `Mumu/Word Note APP/WordNote-需求合并版.md` 为准。
-
-## 结构
-
-- `WordNoteApp/WordNoteApp.swift` — 入口、桌面组件窗口（NSPanel）、菜单栏
-- `WordNoteApp/WidgetView.swift` — 组件界面：一行一个词、三个小点、例句气泡
-- `WordNoteApp/MainViews.swift` — App 主窗口：单词本 / 单词详情、故事（第二版）、词典、设置
-- `WordNoteApp/Capture.swift` — 全局快捷键、辅助功能读选中文字和来源句、右键“服务”、小提示
-- `WordNoteApp/WordStore.swift` — 单词本数据（`~/Library/Application Support/WordNote/words.json`）
-- `WordNoteApp/Dictionary.swift` — 词典查询、变形还原、意思压缩
-- `WordNoteApp/DictImporter.swift` — 导入 MDict .mdx / 文本词表
-- `WordNoteApp/ecdict.db` — 内置词典，由 [ECDICT](https://github.com/skywind3000/ECDICT)（MIT）裁剪：常用单词 + 常用短语，约 68 万条
-- `Support/Info.plist` — 右键菜单“加入单词书”的服务声明
-
-## 编译
+> 想法很简单：不做成又一个 Anki。没有打卡、没有进度条、没有“认识 / 不认识”按钮，只负责两件事：**收词要顺手**，**复习要天天看得到**。
 
 ```
-xcodebuild -project WordNote.xcodeproj -scheme WordNote -configuration Release -derivedDataPath build ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO build
+lined with       两旁排列着
+backstreet       后街，小巷
+soak up the sun  在阳光下待上一会儿
+means            方法，手段
 ```
 
-签名：
-- 自己用的：编译后用本机的 Apple Development 证书签一次（`codesign --force --deep --sign <证书> WordNote.app`），再装到 `/Applications/WordNote.app`；这样重新编译后权限不会失效。项目文件夹里不放成品 app（只在 `build/` 里）
-- 发给朋友的 `WordNote.zip` 里是本机临时签名（不带个人证书信息）
+---
+
+## 功能
+
+### 收词
+- **双击 ⌃ Control**：在 Safari、Chrome、PDF、备忘录等任意 App 里选中文字，左手小指连按两下 Control 就收进来
+  - 不会误触：按住不放、和别的键一起按、两下间隔超过约 0.35 秒，都不算
+  - 设置里可以换成双击 ⌥ Option、双击 ⌘ Command，或者自己录一个组合键
+- **右键菜单**：选中文字右键 →「加入单词书」（有的 App 放在「服务」子菜单里）
+- **手动加词**：App 单词本最下面有输入框，快捷键取不到的时候用
+- 自动补齐：
+  - **中文意思**：只留最常用的 1–2 个意思，组件上一行放得下
+  - **来源句**：选中时所在的那句话，复习时能想起是在哪看到的
+  - **变形还原**：studies → study，went → go；better、data、means、leaves（树叶）这类本身有意思的词保持原样
+- **重复收录不会多一行**：只是把这个词顶回「今天」，又遇到说明还没记住
+- 收好后屏幕上只闪一行很小的「✓ 单词」，1.2 秒淡出
+
+### 桌面小组件
+- 一行一个词：「**单词** 意思」，没有大字、音标、按钮
+- 右上角三个小点切换 **今天 / 昨天 / 全部**，实心是当前视图
+- 点单词弹出气泡：来源句 + 你自己加的句子，点别处消失
+- 三种摆法（右键组件或菜单栏切换）：
+  - **桌面模式**（默认）：贴在桌面上，别的窗口会盖住它
+  - **钉住**：一直浮在最前面
+  - **普通窗口**
+- 背景和系统桌面小组件一样：取壁纸上被组件挡住的那一块，轻轻模糊再压暗，能隐约看到后面的壁纸。可以选「像系统小组件 / 再暗一点 / 很暗」三档
+- 可以拖动、拉大小，位置会记住
+
+### App 主窗口
+- **单词本**：今天 / 昨天 / 全部、搜索、手动加词
+- **单词详情**：改意思、加自己的句子、删词；「词典」一栏把所有开着的词典查到的意思一本一本列出来，点「用这个意思」换掉组件上显示的
+- **词典**：管理内置词典和自己导入的词库
+- **设置**：收词按键、权限状态、组件摆法和背景、开机启动
+- **每日小故事**：第二版功能，现在只有入口页
+
+### 词典
+- **内置 ECDICT 英汉词典**：裁剪后约 32 万单词 + 36 万短语，完全离线，秒查
+- **可以导入自己下载的词库**，用法和欧陆词典类似：
+  - **MDict `.mdx`**：欧陆词典和网上大多数词库用的格式。支持 v1.2 / 2.0、不压缩或 zlib 压缩、词头加密（Encrypted=2）
+  - **文本词表** `.txt` / `.csv` / `.tsv`：每行「单词 + Tab 或逗号 + 意思」
+- 所有词典排成一个列表，可以调顺序、开关。收词时按顺序查，第一个查到的作为组件上显示的意思
+
+---
+
+## 安装和第一次打开
+
+**系统要求**：macOS 14 或更新，Apple 芯片和 Intel 都能用。
+
+1. 自己编译出 `WordNote.app`（见下面「从源码编译」），拖进「应用程序」文件夹
+2. 第一次打开如果提示「无法验证开发者」：在「访达」里右键 WordNote →「打开」→ 再点「打开」。因为没有做苹果公证，只有第一次需要这样
+3. 打开后桌面上会出现组件，菜单栏有图标，并自动设为开机启动（设置里可以关）
+
+### 给权限（必须）
+收词要读别的 App 里选中的文字，所以需要权限。没有权限的话，双击 ⌃ 会提示「没取到」。
+
+- **macOS 15 及更早**：系统设置 → 隐私与安全性 → **辅助功能** → 打开 WordNote
+- **较新的 macOS**（「辅助功能」已改成「无障碍」，普通 App 加不进去）：
+  1. 系统设置 → 隐私与安全性 → **系统与 App 保护覆盖** → 加入 WordNote 并打开
+  2. 点 WordNote 右边的 **ⓘ**，把要收词的 App（比如 Google Chrome、Safari）加进它可以控制的列表。没加的 App 读不到选中文字
+
+给完权限不用重启 WordNote。设置页里能看到当前的权限状态。
+
+> 自己重新编译后如果签名变了，系统会当成一个新 App，需要重新打开权限（见下面「签名」）。
+
+---
+
+## 使用小提示
+
+- **Chrome 第一次收词**可能慢一点：Chrome 要先被「唤醒」才肯提供网页文字，WordNote 会自动等一下再试
+- **取不到文字时**会退一步模拟一次 ⌘C 去读剪贴板，读完把你原来的剪贴板放回去（这种情况拿不到来源句）
+- **网页里的来源句**：有的浏览器不提供按句子取文字，这时会在网页文字里找包含这个词的那句
+- **桌面模式的背景**要读当前壁纸的图片文件。如果壁纸原图被删掉了，组件会退回系统玻璃效果；可以在 设置 →「桌面模式背景用的壁纸」里选一张图，WordNote 会自己存一份
+- 背景模糊程度可以用命令调（默认 9，0 是不模糊）：
+  ```bash
+  defaults write local.six.WordNote wallpaperBlur 12
+  ```
+
+---
+
+## 数据存在哪
+
+全部在本机，不联网、不上传：
+
+```
+~/Library/Application Support/WordNote/
+├── words.json      单词本（单词、意思、来源句、来源 App、收录和最近遇到的时间、自己的句子）
+├── dicts/          导入的词库（转换成本地 SQLite 数据库）和词典列表 dicts.json
+└── wallpaper.*     设置里选的壁纸图片（选过才有）
+```
+
+「今天 / 昨天」按**最近一次遇到的时间**分：今天新收的和今天又遇到的都算今天。
+
+想备份或换电脑，复制这个文件夹就行。
+
+---
+
+## 从源码编译
+
+需要 Xcode 16 或更新。
+
+```bash
+git clone https://github.com/Zhangxy76/WordNote.git
+```
+
+```bash
+cd WordNote && xcodebuild -project WordNote.xcodeproj -scheme WordNote -configuration Release -derivedDataPath build ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO build
+```
+
+编出来的 App 在 `build/Build/Products/Release/WordNote.app`，同时支持 Apple 芯片和 Intel。也可以直接用 Xcode 打开 `WordNote.xcodeproj` 运行。
+
+### 签名
+macOS 的权限是跟着 App 签名记的：
+
+- **临时签名**（默认）：每次重新编译签名都会变，权限要重新打开。发给别人用没问题
+- **自己长期用**：编译后用本机的 Apple Development 证书再签一次，以后重新编译权限也不会掉：
+  ```bash
+  codesign --force --deep --sign "<你的证书名或 SHA-1>" build/Build/Products/Release/WordNote.app
+  ```
+  本机有哪些证书可以用 `security find-identity -v -p codesigning` 查
+
+签好后装进「应用程序」再打开。项目文件夹里不放成品 app。
+
+---
+
+## 代码结构
+
+纯 SwiftUI + AppKit，没有第三方依赖。
+
+| 文件 | 内容 |
+| --- | --- |
+| `WordNoteApp/WordNoteApp.swift` | 入口、桌面组件窗口（NSPanel）、菜单栏、组件设置、开机启动 |
+| `WordNoteApp/WidgetView.swift` | 组件界面：一行一个词、三个小点、例句气泡、右键菜单 |
+| `WordNoteApp/WallpaperBackdrop.swift` | 组件背景：截取壁纸对应的那一块，模糊、压暗 |
+| `WordNoteApp/MainViews.swift` | App 主窗口：单词本、单词详情、故事入口、词典管理、设置 |
+| `WordNoteApp/Capture.swift` | 收词：双击按键识别、组合键、读选中文字和来源句、右键服务、小提示 |
+| `WordNoteApp/WordStore.swift` | 单词本数据，今天 / 昨天 / 全部的筛选 |
+| `WordNoteApp/Dictionary.swift` | 词典查询、变形还原、意思压缩 |
+| `WordNoteApp/DictImporter.swift` | 导入 MDict `.mdx`（含 RIPEMD-128 解密）和文本词表 |
+| `WordNoteApp/ecdict.db` | 内置词典（SQLite） |
+| `Support/Info.plist` | 右键「加入单词书」的服务声明 |
+
+### 收词是怎么拿到文字的
+1. 监听全局按键，识别「单独快速按两下 ⌃」
+2. 通过辅助功能接口读当前 App 选中的文字；网页里按文本范围读，再找出所在的句子或段落，切出来源句
+3. 读不到时模拟 ⌘C 从剪贴板取，之后恢复原来的剪贴板
+4. 查词典 → 存进单词本 → 组件刷新
+
+---
+
+## 还没做 / 已知限制
+
+- **第二版**：每日小故事（用当天收的词加旧词编一个有趣的小故事来读）、AI 补例句和口语搭配
+- 不支持 LZO 压缩的老格式 `.mdx`、需要注册码的加密词库（Encrypted=1）、`.mdd`（词库附带的图片和发音）
+- 没做苹果公证，第一次打开需要右键「打开」
+- 个别 App 不提供选中的文字，可以用右键菜单或手动加词
+
+---
+
+## 致谢
+
+- 内置词典数据来自 [ECDICT](https://github.com/skywind3000/ECDICT)（MIT 协议），裁剪成常用单词和短语
