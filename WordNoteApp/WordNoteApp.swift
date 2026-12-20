@@ -49,7 +49,7 @@ final class WidgetSettings: ObservableObject {
     @Published var mode: ListMode { didSet { d.set(mode.rawValue, forKey: "listMode") } }
     /// 玻璃加深：0 系统原样、1 加一点深色、2 再深一些
     @Published var glassLevel: Int { didSet { d.set(glassLevel, forKey: "glassLevel"); changed.send() } }
-    static let glassLevelNames = ["像系统小组件", "再暗一点", "很暗（亮色壁纸也看得清）"]
+    static let glassLevelNames = ["清透", "暗透", "黑透"]   // 清透 = 像系统小组件；黑透 = 背后很亮时字也看得清
     /// 组件字号（单词那一行），11–20，默认 13
     @Published var fontSize: Double { didSet { d.set(fontSize, forKey: "widgetFontSize") } }
     static let fontRange: ClosedRange<Double> = 11...20
@@ -244,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var widgetShade: NSView?
 
     /// 背景：桌面模式用“壁纸那一块 + 轻模糊 + 压暗”（和系统小组件一样）；别的模式或读不到壁纸时用系统玻璃 + 压暗
-    /// 压暗程度：0 像系统小组件（默认）、1 再暗一点、2 很暗（背后很亮时字更清楚）
+    /// 压暗程度：0 清透（像系统小组件，默认）、1 暗透、2 黑透（背后很亮时字更清楚）
     func applyGlassTint() {
         guard let glass = widgetGlass, let backdrop = widgetBackdrop, let shade = widgetShade else { return }
         let level = max(0, min(2, WidgetSettings.shared.glassLevel))
