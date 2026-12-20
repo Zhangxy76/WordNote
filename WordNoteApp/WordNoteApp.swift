@@ -50,6 +50,9 @@ final class WidgetSettings: ObservableObject {
     /// 玻璃加深：0 系统原样、1 加一点深色、2 再深一些
     @Published var glassLevel: Int { didSet { d.set(glassLevel, forKey: "glassLevel"); changed.send() } }
     static let glassLevelNames = ["清透", "暗透", "黑透"]   // 清透 = 像系统小组件；黑透 = 背后很亮时字也看得清
+    /// 在程序坞显示图标（默认显示；关掉就只在菜单栏，⌘Tab 里也没有）
+    @Published var showInDock: Bool { didSet { d.set(showInDock, forKey: "showInDock"); dockChanged.send() } }
+    let dockChanged = PassthroughSubject<Void, Never>()
     /// 组件字号（单词那一行），11–20，默认 13
     @Published var fontSize: Double { didSet { d.set(fontSize, forKey: "widgetFontSize") } }
     static let fontRange: ClosedRange<Double> = 11...20
@@ -71,7 +74,8 @@ final class WidgetSettings: ObservableObject {
     private let d = UserDefaults.standard
 
     private init() {
-        d.register(defaults: ["pinned": false, "desktopMode": true, "widgetVisible": true])
+        d.register(defaults: ["pinned": false, "desktopMode": true, "widgetVisible": true, "showInDock": true])
+        showInDock = d.bool(forKey: "showInDock")
         pinned = d.bool(forKey: "pinned")
         desktopMode = d.bool(forKey: "desktopMode")
         widgetVisible = d.bool(forKey: "widgetVisible")
@@ -108,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
-        NSApp.setActivationPolicy(.regular)
+        applyDock()
         makeWidget()
         makeStatusItem()
 
@@ -126,6 +130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         WidgetSettings.shared.changed.receive(on: RunLoop.main)
             .sink { [weak self] in self?.applyWidgetMode() }.store(in: &bag)
+        WidgetSettings.shared.dockChanged.receive(on: RunLoop.main)
+            .sink { [weak self] in self?.applyDock(reshow: true) }.store(in: &bag)
 
         // 第一次打开：开机启动、请求辅助功能权限、打开 App 说明怎么用
         let d = UserDefaults.standard
@@ -151,6 +157,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if now && !wasTrusted { DoubleTap.shared.install() }
             wasTrusted = now
         }
+    }
+
+    /// 程序坞图标：.regular = 程序坞 + ⌘Tab 里都有；.accessory = 只在菜单栏（和 DailyPlan 一样）
+    func applyDock(reshow: Bool = false) {
+        let policy: NSApplication.ActivationPolicy = WidgetSettings.shared.showInDock ? .regular : .accessory
+        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+        if reshow {
+            // 切换后系统可能把 App 挪到后台：把开着的主窗口叫回来，组件也重新摆好
+            DispatchQueue.main.async {
+                if let w = self.mainWindow, w.isVisible {
+                    NSApp.activate(ignoringOtherApps: true)
+                    w.makeKeyAndOrderFront(nil)
+                }
+                self.applyWidgetMode()
+            }
+        }
+        rebuildStatusMenu()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -337,6 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             m.addItem(i)
         }
         m.addItem(.separator())
+        m.addItem(item("在程序坞显示", #selector(menuDock), on: s.showInDock))
         m.addItem(item("开机启动", #selector(menuLogin), on: LoginItem.isEnabled))
         m.addItem(.separator())
         m.addItem(item("退出 WordNote", #selector(menuQuit), key: "q"))
@@ -352,6 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             WidgetSettings.shared.windowMode = wm
         }
     }
+    @objc private func menuDock() { WidgetSettings.shared.showInDock.toggle() }
     @objc private func menuLogin() { LoginItem.set(!LoginItem.isEnabled); rebuildStatusMenu() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 }

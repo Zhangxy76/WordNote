@@ -185,6 +185,7 @@ struct WidgetMenu: View {
             ForEach(0..<3) { Text(WidgetSettings.glassLevelNames[$0]).tag($0) }
         }
         Button("隐藏桌面组件") { s.widgetVisible = false }
+        Toggle("在程序坞显示", isOn: $s.showInDock)
         Divider()
         Button("退出 WordNote") { NSApp.terminate(nil) }
     }

@@ -444,6 +444,10 @@ struct SettingsView: View {
                 Text("组件可以拖动、拉大小；右键组件、或鼠标移到组件上点右上角的小图钉，也能改这些。").font(.caption).foregroundStyle(.secondary)
             }
             Section("其他") {
+                Toggle("在程序坞显示", isOn: $ws.showInDock)
+                if !ws.showInDock {
+                    Text("关掉后 WordNote 只在屏幕顶部菜单栏有图标（⌘Tab 里也没有），点那个图标打开 App 和设置").font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle("开机启动", isOn: Binding(get: { login }, set: { LoginItem.set($0); login = LoginItem.isEnabled }))
                 LabeledContent("数据位置") {
                     Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([WordStore.folder]) }
