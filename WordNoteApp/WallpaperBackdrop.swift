@@ -95,6 +95,27 @@ final class WallpaperBackdrop: NSView {
         guard let cg = Self.context.createCGImage(out, from: CGRect(x: 0, y: 0, width: wf.width * screen.backingScaleFactor,
                                                                      height: wf.height * screen.backingScaleFactor)) else { return false }
         layer?.contents = cg
+        brightest = Self.brightestLuma(cg)
         return true
+    }
+
+    /// 组件背后那块壁纸（模糊后）最亮处的亮度，0–1（sRGB 编码值）。读不到壁纸时为 nil
+    private(set) var brightest: CGFloat?
+
+    /// 缩成 6×3 格，取最亮的一格：字横跨整块，按最亮的地方保证看得清
+    private static func brightestLuma(_ cg: CGImage) -> CGFloat? {
+        let w = 6, h = 3
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var best: CGFloat = 0
+        for i in stride(from: 0, to: px.count, by: 4) {
+            let l = (0.2126 * CGFloat(px[i]) + 0.7152 * CGFloat(px[i + 1]) + 0.0722 * CGFloat(px[i + 2])) / 255
+            best = max(best, l)
+        }
+        return best
     }
 }

@@ -1,10 +1,22 @@
 import SwiftUI
 
 /// 组件用的颜色：按苹果小组件规范，用不透明的灰（不用“白色 + 透明度”），叠在各种背景上都一样清楚
-enum WidgetInk {
-    static let primary = Color(white: 0.97)     // 单词
-    static let secondary = Color(white: 0.78)   // 意思
-    static let tertiary = Color(white: 0.62)    // 提示、小图标、空心点
+/// 退后（vibrant）时整体变灰一点，但仍是不透明的灰。
+/// 实测组件底色（玻璃 + 暗透，在壁纸上）亮度约 0.34：意思 0.84 / 退后 0.82 对它都有 4.7:1 以上（规范要求 ≥ 4.5:1）
+struct WidgetInk {
+    var receded = false
+    var primary: Color { Color(white: receded ? 0.90 : 0.97) }     // 单词
+    var secondary: Color { Color(white: receded ? 0.82 : 0.84) }   // 意思
+    var tertiary: Color { Color(white: receded ? 0.60 : 0.64) }    // 提示、小图标、空心点
+}
+
+private struct WidgetRecededKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// 组件现在是不是退后状态（和系统小组件的 vibrant 一样）
+    var widgetReceded: Bool {
+        get { self[WidgetRecededKey.self] }
+        set { self[WidgetRecededKey.self] = newValue }
+    }
 }
 
 /// 规范：标准边距 16pt，字号不小于 11pt
@@ -18,6 +30,7 @@ struct WidgetView: View {
     @ObservedObject private var store = WordStore.shared
     @ObservedObject private var settings = WidgetSettings.shared
     @State private var hovering = false
+    private var ink: WidgetInk { WidgetInk(receded: settings.receded) }
 
     var body: some View {
         let words = store.list(settings.mode)
@@ -29,7 +42,7 @@ struct WidgetView: View {
                 Button { AppDelegate.shared.openMainWindow(section: .words) } label: {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 11))
-                        .foregroundStyle(WidgetInk.tertiary)
+                        .foregroundStyle(ink.tertiary)
                         .padding(2)
                         .contentShape(Rectangle())
                 }
@@ -45,7 +58,7 @@ struct WidgetView: View {
             if words.isEmpty {
                 Text(emptyHint)
                     .font(.system(size: max(WidgetMetrics.minFont, size - 1)))
-                    .foregroundStyle(WidgetInk.tertiary)
+                    .foregroundStyle(ink.tertiary)
                     .padding(.horizontal, WidgetMetrics.margin)
                     .padding(.top, 6)
                 Spacer(minLength: 0)
@@ -66,6 +79,8 @@ struct WidgetView: View {
         .contentShape(ContainerRelativeShape())
         .onHover { hovering = $0; AppDelegate.shared.setWidgetHovered($0) }
         .contextMenu { WidgetMenu() }
+        // 退后 / 全彩是直接换颜色，不加动画（跟着系统切换）
+        .environment(\.widgetReceded, settings.receded)
     }
 
     private var emptyHint: String {
@@ -118,6 +133,8 @@ struct FitRows: Layout {
 /// 横排小点：前三个切 今天 / 昨天 / 全部（实心 = 当前），第四个（隔开一点）点开选固定方式
 struct ModeDots: View {
     @Binding var mode: ListMode
+    @Environment(\.widgetReceded) private var receded
+    private var ink: WidgetInk { WidgetInk(receded: receded) }
     var body: some View {
         HStack(spacing: 2) {
             ForEach(ListMode.allCases, id: \.self) { m in
@@ -132,8 +149,8 @@ struct ModeDots: View {
 
     private func dot(filled: Bool) -> some View {
         Circle()
-            .fill(filled ? WidgetInk.primary : Color.clear)
-            .overlay(Circle().stroke(filled ? WidgetInk.primary : WidgetInk.tertiary, lineWidth: 1))
+            .fill(filled ? ink.primary : Color.clear)
+            .overlay(Circle().stroke(filled ? ink.primary : ink.tertiary, lineWidth: 1))
             .frame(width: 6, height: 6)
             .padding(4)              // 点的范围大一点，好点中
             .contentShape(Rectangle())
@@ -143,6 +160,8 @@ struct ModeDots: View {
 /// 第四个点（虚线圈）：点开选 桌面 / 置顶 / 普通（和原来的小图钉一样的菜单）
 struct WindowModeDot: View {
     @ObservedObject private var s = WidgetSettings.shared
+    @Environment(\.widgetReceded) private var receded
+    private var ink: WidgetInk { WidgetInk(receded: receded) }
     var body: some View {
         Menu {
             Picker("固定方式", selection: Binding(get: { s.windowMode }, set: { s.windowMode = $0 })) {
@@ -152,7 +171,7 @@ struct WindowModeDot: View {
         } label: {
             Image(systemName: "circle.dotted")
                 .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(WidgetInk.tertiary)
+                .foregroundStyle(ink.tertiary)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -169,10 +188,12 @@ struct WordLine: View {
     let word: Word
     var size: Double = 13
     @State private var show = false
+    @Environment(\.widgetReceded) private var receded
+    private var ink: WidgetInk { WidgetInk(receded: receded) }
 
     var body: some View {
-        (Text(word.text).fontWeight(.semibold).foregroundColor(WidgetInk.primary) + Text("  ")
-         + Text(word.meaning).foregroundColor(WidgetInk.secondary))
+        (Text(word.text).fontWeight(.semibold).foregroundColor(ink.primary) + Text("  ")
+         + Text(word.meaning).foregroundColor(ink.secondary))
             .font(.system(size: max(WidgetMetrics.minFont, size)))
             .lineLimit(1)
             .truncationMode(.tail)

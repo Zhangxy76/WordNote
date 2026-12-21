@@ -122,6 +122,8 @@ final class WidgetSettings: ObservableObject {
         let sys = UserDefaults(suiteName: "com.apple.widgets")?.object(forKey: "widgetAppearance") as? Int ?? 0
         return [0: 1, 1: 2, 2: 3][sys] ?? 1
     }
+    /// 组件现在是不是退后（不存盘，AppDelegate.updateRecede 设置）
+    @Published var receded = false
     /// 组件尺寸规格（默认“大”，和系统小组件的四格一样大）
     @Published var sizeFamily: WidgetSize { didSet { d.set(sizeFamily.rawValue, forKey: "widgetSize"); sizeChanged.send() } }
     let sizeChanged = PassthroughSubject<Void, Never>()
@@ -613,6 +615,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             increaseContrast ? c.withAlphaComponent(min(1, c.alphaComponent + 0.2)) : c
         }
         widgetRim?.layer?.borderColor = NSColor(white: 1, alpha: increaseContrast ? 0.4 : 0.16).cgColor
+        // 退后（vibrant）时字要看得清：按组件背后壁纸最亮的地方，算出底色至少要多深，
+        // 让「意思」那行灰字（退后时白 0.82）和背景对比度 ≥ 4.5:1（规范 2.6 第 6 条）。只在贴在桌面时算（背后才是壁纸）
+        let hasWallpaper = backdrop.refresh()
+        let floorAlpha: CGFloat = {
+            guard receded, WidgetSettings.shared.desktopMode, hasWallpaper, let bright = backdrop.brightest else { return 0 }
+            let target: CGFloat = 0.29        // 壁纸亮度超过这个就加深（玻璃还会再提亮一点，所以比 0.82 灰字算出的 0.35 留余量）
+            let dark: CGFloat = 0.08
+            guard bright > target else { return 0 }
+            return min(0.75, (bright - target) / (bright - dark))
+        }()
+        /// 底色不够深时，换成同样中性的深色、深到刚好够看清（不带颜色，单色模式下也不会留色块）
+        func readable(_ c: NSColor) -> NSColor {
+            guard floorAlpha > 0 else { return c }
+            let rgb = c.usingColorSpace(.sRGB) ?? c
+            let lum = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+            // 已经是够深的暗色就不动
+            if lum < 0.2 && rgb.alphaComponent >= floorAlpha { return c }
+            return NSColor(white: 0.08, alpha: max(floorAlpha, lum < 0.2 ? rgb.alphaComponent : 0))
+        }
         // 和系统小组件一样：不管哪一档都是白字；透亮只是背景提亮一点、更通透
         let want = NSAppearance(named: .darkAqua)
         if p.appearance?.name != want?.name { p.appearance = want }
@@ -644,14 +665,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // 系统只模糊“有颜色的地方”，所以底色至少留一点点
             let color = followSystem ? Self.systemColor("WidgetBackground")
                 : NSColor(white: 0.08, alpha: [1: 0.02, 2: 0.18, 3: 0.35, 4: 0.55][style] ?? 0.35)
-            shade.layer?.backgroundColor = contrasted(color).cgColor
+            shade.layer?.backgroundColor = contrasted(readable(color)).cgColor
             WindowBlur.set(p, radius: 10)
             p.invalidateShadow()
             return
         }
         WindowBlur.set(p, radius: 0)
 
-        let useWallpaper = WidgetSettings.shared.desktopMode && backdrop.refresh()
+        // 退后 / 单色时不铺彩色的壁纸图，只留系统玻璃 + 中性底色（规范 2.5：这些模式下自定义背景由系统替换）
+        let useWallpaper = WidgetSettings.shared.desktopMode && hasWallpaper && !receded
         backdrop.isHidden = !useWallpaper
         shade.isHidden = !useWallpaper
         glass.isHidden = useWallpaper
@@ -663,11 +685,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let overlay: NSColor = light ? NSColor(white: 1, alpha: 0.05)
             : NSColor(white: 0.02, alpha: [2: 0.18, 3: 0.32, 4: 0.50][style] ?? 0.32)
         if useWallpaper {
-            shade.layer?.backgroundColor = contrasted(followSystem ? Self.systemColor("WidgetBackground") : overlay).cgColor
+            shade.layer?.backgroundColor = contrasted(readable(followSystem ? Self.systemColor("WidgetBackground") : overlay)).cgColor
         } else {
             let tint: NSColor = light ? NSColor(white: 1, alpha: 0.02)
                 : NSColor(white: 0.03, alpha: [2: 0.28, 3: 0.42, 4: 0.58][style] ?? 0.42)
-            let shownTint = contrasted(followSystem ? Self.systemColor("WidgetBackground") : tint)
+            let shownTint = contrasted(readable(followSystem ? Self.systemColor("WidgetBackground") : tint))
             if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
                 g.tintColor = shownTint
             } else {
@@ -697,10 +719,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         switch WidgetSettings.shared.resolvedColorStyle {
         case 2: want = true          // 单色：一直退后
         case 3: want = false         // 全彩：一直不退后
-        default: want = !(widgetHovered || NSApp.isActive || Self.desktopFocused())
+        // 显示桌面（四指张开 / 点墙纸露出桌面）时和点桌面空白处一样：全彩
+        default: want = !(widgetHovered || NSApp.isActive || Self.showingDesktop || Self.desktopFocused())
         }
         if want != receded {
             receded = want
+            WidgetSettings.shared.receded = want
             applyGlassTint()
         }
     }
@@ -721,34 +745,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: 调度中心里藏起来、显示桌面时留着（和系统小组件一样）
     // 没有一种窗口设置能同时做到这两点（.transient 两边都藏），系统也没有“调度中心打开了”的通知。
-    // 调度中心打开时程序坞会盖一个全屏窗口（显示桌面时没有），每 0.1 秒看一眼；
-    // 看到就直接藏、关了就直接回来，不加任何淡入淡出（规范 7.4 / 7.5：不写自定义动画、不猜系统时长）
+    // 进：调度中心一打开，程序坞就盖一个全屏窗口（显示桌面时没有）；系统小组件跟着动画再留一小会儿才不见 → 和它们同一刻藏。
+    // 出：程序坞那个窗口要等退出动画放完才消失（约 0.6 秒），等它就会慢半拍、看着卡；
+    //    系统小组件在退出一开始就回来了，所以跟着系统小组件一起回来。
+    // 都是直接藏 / 直接回来，不加淡入淡出（规范 7.4 / 7.5）。每 0.05 秒看一次，每次只取一次窗口列表
 
+    private enum MCState { case normal, hidden(sawWidgetsGone: Bool), leaving }
+    private var mcState = MCState.normal
     private var mcTimer: Timer?
-    private var inMissionControl = false
 
-    static func missionControlOpen() -> Bool {
+    /// 一次取窗口列表，同时回答：调度中心开着吗、桌面上的系统小组件现在在屏幕上吗（没有系统小组件时为 nil）
+    /// 现在是不是“显示桌面”（窗口推到屏幕边上）：这时系统会盖一个 WindowManager 的全屏透明窗口
+    private(set) static var showingDesktop = false
+
+    static func desktopState() -> (missionControl: Bool, systemWidgetsShown: Bool?, showDesktop: Bool) {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         let screens = NSScreen.screens.map(\.frame.size)
-        return list.contains { w in
-            guard (w[kCGWindowOwnerName as String] as? String).map({ $0 == "Dock" || $0 == "程序坞" }) == true,
-                  (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
-                  let b = w[kCGWindowBounds as String] as? [String: Any],
-                  let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { return false }
-            return screens.contains { abs($0.width - r.width) < 1 && abs($0.height - r.height) < 1 }
+        var mc = false, widgets = false, showDesk = false
+        for w in list {
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            let layer = w[kCGWindowLayer as String] as? Int ?? 0
+            guard let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { continue }
+            if (owner == "Dock" || owner == "程序坞"), layer > 0,
+               screens.contains(where: { abs($0.width - r.width) < 1 && abs($0.height - r.height) < 1 }) { mc = true }
+            if owner == "WindowManager", layer > 0,
+               screens.contains(where: { abs($0.width - r.width) < 1 && abs($0.height - r.height) < 1 }) { showDesk = true }
+            if (owner == "通知中心" || owner == "Notification Center"), layer < 0, r.width < 1000, r.height < 1000 { widgets = true }
         }
+        return (mc, widgets ? true : (hasSystemWidgets ? false : nil), showDesk && !mc)
     }
+    /// 桌面上有没有系统小组件（隔几秒更新一次；没有的话，退出时只能等程序坞的窗口消失）
+    private static var hasSystemWidgets = false
+    private static var lastWidgetScan = Date.distantPast
 
     private func watchMissionControl() {
-        let t = Timer(timeInterval: 0.1, repeats: true) { _ in
-            let open = Self.missionControlOpen()
-            guard let d = AppDelegate.shared, open != d.inMissionControl, let p = d.widget else { return }
-            d.inMissionControl = open
-            p.ignoresMouseEvents = open
-            p.alphaValue = open ? 0 : 1
-        }
+        let t = Timer(timeInterval: 0.05, repeats: true) { _ in AppDelegate.shared?.tickMissionControl() }
         RunLoop.main.add(t, forMode: .common)
         mcTimer = t
+    }
+
+    private func tickMissionControl() {
+        guard let p = widget else { return }
+        if Date().timeIntervalSince(Self.lastWidgetScan) > 3 {
+            Self.lastWidgetScan = Date()
+            let all = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+            Self.hasSystemWidgets = all.contains { w in
+                let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+                guard owner == "通知中心" || owner == "Notification Center", (w[kCGWindowLayer as String] as? Int ?? 0) < 0,
+                      let b = w[kCGWindowBounds as String] as? [String: Any],
+                      let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { return false }
+                return r.width < 1000 && r.height < 1000
+            }
+        }
+        let (mc, shown, showDesk) = Self.desktopState()
+        if showDesk != Self.showingDesktop {
+            Self.showingDesktop = showDesk
+            updateRecede()          // 露出桌面 → 全彩；窗口回来 → 退后，都是直接换，不加动画
+        }
+        func show(_ on: Bool) {
+            p.ignoresMouseEvents = !on
+            p.alphaValue = on ? 1 : 0
+        }
+        switch mcState {
+        case .normal:
+            // 跟系统小组件同一刻藏：程序坞的全屏窗口出现后，系统小组件还会留一小会儿（跟着调度中心的动画走），
+            // 它们一不见就藏；桌面上没有系统小组件时，看到调度中心就藏
+            if mc && shown != true { mcState = .hidden(sawWidgetsGone: shown == false); show(false) }
+        case .hidden(let saw):
+            let gone = saw || shown == false
+            if !mc {
+                mcState = .normal; show(true)
+            } else if gone && shown == true {
+                mcState = .leaving; show(true)          // 系统小组件回来了 = 正在退出调度中心
+            } else {
+                mcState = .hidden(sawWidgetsGone: gone)
+            }
+        case .leaving:
+            if !mc { mcState = .normal }
+            else if shown == false { mcState = .hidden(sawWidgetsGone: true); show(false) }   // 退出到一半又进去了
+        }
     }
 
     private func startRecedeWatch() {
