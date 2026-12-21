@@ -15,8 +15,7 @@ final class WallpaperBackdrop: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 28   // 和 DailyPlan 一样：量出来系统小组件是 28 点连续圆角
-        layer?.cornerCurve = .continuous
+        WidgetShape.round(layer)
         layer?.masksToBounds = true
         layer?.contentsGravity = .resize
         // 细亮边，和系统小组件一样
@@ -49,9 +48,6 @@ final class WallpaperBackdrop: NSView {
         guard let s = screen, let u = NSWorkspace.shared.desktopImageURL(for: s) else { return false }
         return FileManager.default.isReadableFile(atPath: u.path)
     }
-
-    /// 退后（不操作时）：和 Mac 桌面系统小组件一样，背景去色、更模糊
-    var receded = false
 
     /// 按窗口现在在屏幕上的位置重画；成功返回 true
     @discardableResult
@@ -87,10 +83,10 @@ final class WallpaperBackdrop: NSView {
         let crop = CGRect(x: ext.minX + (wf.minX - shownOrigin.x) / s,
                           y: ext.minY + (wf.minY - shownOrigin.y) / s,
                           width: wf.width / s, height: wf.height / s)
-        let radiusPx = blurPoints * (receded ? 2.0 : 1.0) / s
+        let radiusPx = blurPoints / s
         let base = img.clampedToExtent()
         let blurred = (radiusPx > 0.01 ? base.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radiusPx]) : base)
-            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: receded ? 0.0 : 1.15])
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.15])
             .cropped(to: crop)
         // 输出按屏幕实际像素算，清楚一点
         let outScale = (screen.backingScaleFactor * s)

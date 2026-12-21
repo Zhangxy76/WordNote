@@ -35,8 +35,7 @@ struct WidgetView: View {
                 }
                 .buttonStyle(.plain)
                 .help("打开 WordNote（改意思、加句子）")
-                .opacity(hovering ? 1 : 0)
-                .animation(.easeInOut(duration: 0.15), value: hovering)
+                .opacity(hovering ? 1 : 0)      // 直接出现 / 消失，不加自定义动画
                 ModeDots(mode: $settings.mode)
             }
             .padding(.top, WidgetMetrics.margin - 4)        // 点本身四周有 4 点留白，看起来正好 16
@@ -51,17 +50,20 @@ struct WidgetView: View {
                     .padding(.top, 6)
                 Spacer(minLength: 0)
             } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: (size * 0.54).rounded()) {
-                        ForEach(words) { w in WordLine(word: w, size: size) }
-                    }
-                    .padding(.horizontal, WidgetMetrics.margin)
-                    .padding(.bottom, WidgetMetrics.margin)
+                // 像系统小组件一样不滚动：放得下几行就显示几行（档位越大行越多，字号不变），放不下的整行不显示，不会半截露出来
+                FitRows(spacing: (size * 0.54).rounded(), columnMinWidth: size * 14, columnGap: WidgetMetrics.margin, maxColumns: 2) {
+                    ForEach(words) { w in WordLine(word: w, size: size) }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.horizontal, WidgetMetrics.margin)
+                .padding(.bottom, WidgetMetrics.margin)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .contentShape(Rectangle())
+        // 圆角：根视图声明形状，里面用 ContainerRelativeShape 取用（和 WidgetKit 小组件里的用法一样，跟背景层是同一个圆角）
+        .containerShape(WidgetShape.shape)
+        .clipShape(ContainerRelativeShape())
+        .contentShape(ContainerRelativeShape())
         .onHover { hovering = $0; AppDelegate.shared.setWidgetHovered($0) }
         .contextMenu { WidgetMenu() }
     }
@@ -71,6 +73,44 @@ struct WidgetView: View {
         case .today: return "选中单词，\(HotKeyCenter.shared.displayName) 收录"
         case .yesterday: return "昨天没有收词"
         case .all: return "单词书还是空的"
+        }
+    }
+}
+
+/// 单词列表的排法（弹性，不写死尺寸）：
+/// - 一行一个单词，从上往下排；高度放得下几行就排几行，放不下的整行不显示（不滚动、不露半截）
+/// - 宽度够两栏以上（特大档）时分栏，单词平均分到各栏，宽档位不会右边空一大片
+/// - 字号不跟档位变：档位变大只是多显示几行
+struct FitRows: Layout {
+    var spacing: CGFloat
+    var columnMinWidth: CGFloat
+    var columnGap: CGFloat
+    /// 最多几栏：特大档正好是大档的两倍宽，所以最多两栏
+    var maxColumns = 2
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let cols = min(maxColumns, max(1, Int((bounds.width + columnGap) / (columnMinWidth + columnGap))))
+        let colW = (bounds.width - columnGap * CGFloat(cols - 1)) / CGFloat(cols)
+        let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: colW, height: nil)).height }
+        // 一栏放得下几行（每行都是单行，高度一样）
+        let rowH = heights.max() ?? 0
+        let perColumn = rowH > 0 ? max(0, Int((bounds.height + spacing + 0.5) / (rowH + spacing))) : 0
+        let shown = min(subviews.count, perColumn * cols)
+        // 平均分到各栏（特大档单词不多时不会只排左边一栏、右边空着）；shown ≤ perColumn × cols，所以每栏不会超出
+        let rowsPerCol = shown > 0 ? Int((Double(shown) / Double(cols)).rounded(.up)) : 0
+        for (i, sv) in subviews.enumerated() {
+            guard i < shown, rowsPerCol > 0 else {
+                // 放不下的行放到组件外面（会被圆角裁掉），不显示
+                sv.place(at: CGPoint(x: bounds.minX, y: bounds.maxY + 10_000), proposal: ProposedViewSize(width: colW, height: heights[i]))
+                continue
+            }
+            let col = i / rowsPerCol, row = i % rowsPerCol
+            sv.place(at: CGPoint(x: bounds.minX + CGFloat(col) * (colW + columnGap), y: bounds.minY + CGFloat(row) * (rowH + spacing)),
+                     proposal: ProposedViewSize(width: colW, height: heights[i]))
         }
     }
 }
@@ -133,7 +173,7 @@ struct WordLine: View {
     var body: some View {
         (Text(word.text).fontWeight(.semibold).foregroundColor(WidgetInk.primary) + Text("  ")
          + Text(word.meaning).foregroundColor(WidgetInk.secondary))
-            .font(.system(size: size))
+            .font(.system(size: max(WidgetMetrics.minFont, size)))
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
