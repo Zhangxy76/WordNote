@@ -15,7 +15,7 @@ final class WallpaperBackdrop: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 22
+        layer?.cornerRadius = 28   // 和 DailyPlan 一样：量出来系统小组件是 28 点连续圆角
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.contentsGravity = .resize

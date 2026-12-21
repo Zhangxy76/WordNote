@@ -502,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let shade = NSView(frame: container.bounds)
         shade.autoresizingMask = [.width, .height]
         shade.wantsLayer = true
-        shade.layer?.cornerRadius = 22
+        shade.layer?.cornerRadius = 28   // 和 DailyPlan 一样：量出来系统小组件是 28 点连续圆角
         shade.layer?.cornerCurve = .continuous
         container.addSubview(shade)
         widgetShade = shade
@@ -516,7 +516,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let rim = NSView(frame: container.bounds)
         rim.autoresizingMask = [.width, .height]
         rim.wantsLayer = true
-        rim.layer?.cornerRadius = 22
+        rim.layer?.cornerRadius = 28   // 和 DailyPlan 一样：量出来系统小组件是 28 点连续圆角
         rim.layer?.cornerCurve = .continuous
         rim.layer?.borderWidth = 1
         rim.layer?.borderColor = NSColor(white: 1, alpha: 0.16).cgColor
@@ -544,10 +544,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if #available(macOS 26.0, *) {
             let g = NSGlassEffectView()
             g.style = .clear
-            g.cornerRadius = 22
+            g.cornerRadius = 28   // 和 DailyPlan 一样：量出来系统小组件是 28 点连续圆角
             // 点住、拖动时不要切成“按下去”的玻璃效果（macOS 27 才有的属性，运行时判断）
             let setter = NSSelectorFromString("setEffectIsInteractive:")
             if g.responds(to: setter) { g.setValue(false, forKey: "effectIsInteractive") }
+            // 和 DailyPlan 一样：系统玻璃背后太糊，能自己定模糊时，玻璃只留亮边，模糊交给 WindowBlur
+            if WindowBlur.available, g.responds(to: NSSelectorFromString("set_variant:")) { g.setValue(15, forKey: "_variant") }
             return g
         }
         let v = NSVisualEffectView()
@@ -555,7 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         v.blendingMode = .behindWindow
         v.state = .active
         v.wantsLayer = true
-        v.layer?.cornerRadius = 22
+        v.layer?.cornerRadius = 28   // 和 DailyPlan 一样：量出来系统小组件是 28 点连续圆角
         v.layer?.masksToBounds = true
         return v
     }
@@ -575,6 +577,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         backdrop.setLight(light)
         let rec = receded
         if backdrop.receded != rec { backdrop.receded = rec }
+
+        // 首选：和 DailyPlan 一样的玻璃——系统玻璃只画亮边，背后（不管是壁纸还是别的窗口）实时轻模糊，再铺一层很薄的底色
+        let ownBlur: Bool = {
+            guard #available(macOS 26.0, *), let g = glass as? NSGlassEffectView, WindowBlur.available,
+                  g.responds(to: NSSelectorFromString("_variant")) else { return false }
+            return (g.value(forKey: "_variant") as? Int) == 15
+        }()
+        if ownBlur {
+            backdrop.isHidden = true
+            shade.isHidden = false
+            glass.isHidden = false
+            glass.alphaValue = rec ? 0.75 : 1
+            if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView { g.tintColor = nil }
+            // 底色：透亮几乎没有，越往后越深；退后时去掉底色只剩模糊（和系统小组件、DailyPlan 一样）。
+            // 系统只模糊“有颜色的地方”，所以底色至少留一点点
+            let a: CGFloat = rec ? 0.02 : ([1: 0.02, 2: 0.18, 3: 0.35, 4: 0.55][style] ?? 0.35)
+            shade.layer?.backgroundColor = NSColor(white: 0.08, alpha: a).cgColor
+            WindowBlur.set(p, radius: rec ? 16 : 10)
+            p.invalidateShadow()
+            return
+        }
+        WindowBlur.set(p, radius: 0)
 
         let useWallpaper = WidgetSettings.shared.desktopMode && backdrop.refresh()
         backdrop.isHidden = !useWallpaper
@@ -645,7 +669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     // MARK: 调度中心里藏起来（和系统桌面小组件一样；显示桌面时照常显示）
-    // 系统没有“调度中心打开了”的通知；打开时程序坞会盖一个全屏窗口（显示桌面时没有），每 0.2 秒看一眼
+    // 系统没有“调度中心打开了”的通知；打开时程序坞会盖一个全屏窗口（显示桌面时没有），每 0.1 秒看一眼
 
     private var mcTimer: Timer?
     private var inMissionControl = false
@@ -663,13 +687,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func watchMissionControl() {
-        mcTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
+        mcTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
             let open = Self.missionControlOpen()
             guard let d = AppDelegate.shared, open != d.inMissionControl, let p = d.widget else { return }
             d.inMissionControl = open
             p.ignoresMouseEvents = open
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = open ? 0.15 : 0.25
+                ctx.duration = open ? 0.12 : 0.25
                 p.animator().alphaValue = open ? 0 : 1
             }
         }
@@ -777,4 +801,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func menuDock() { WidgetSettings.shared.showInDock.toggle() }
     @objc private func menuLogin() { LoginItem.set(!LoginItem.isEnabled); rebuildStatusMenu() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
+}
+
+
+/// 窗口背后的模糊程度（系统私有接口，和 DailyPlan 用的一样；没有这个接口的系统就用原来的办法）
+enum WindowBlur {
+    private typealias MainConnection = @convention(c) () -> Int32
+    private typealias SetRadius = @convention(c) (Int32, Int32, Int32) -> Int32
+    private static let fns: (MainConnection, SetRadius)? = {
+        let h = dlopen(nil, RTLD_NOW)
+        guard let a = dlsym(h, "CGSMainConnectionID"), let b = dlsym(h, "CGSSetWindowBackgroundBlurRadius") else { return nil }
+        return (unsafeBitCast(a, to: MainConnection.self), unsafeBitCast(b, to: SetRadius.self))
+    }()
+    static var available: Bool { fns != nil }
+    static func set(_ w: NSWindow, radius: Int32) {
+        guard let (cid, setR) = fns, w.windowNumber > 0 else { return }
+        _ = setR(cid(), Int32(w.windowNumber), radius)
+    }
 }
