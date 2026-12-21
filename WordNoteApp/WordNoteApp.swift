@@ -107,35 +107,59 @@ final class WidgetPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    /// 组件里到处都能点（单词弹例句、右键菜单），系统“按住背景拖窗口”轮不到；
-    /// 所以自己拖：按下后移动超过 3 点就跟着鼠标挪窗口（这次松手不算点击），只是点一下就照常交给界面
+    /// 组件里到处都能点（单词弹例句、右键菜单），系统“按住背景拖窗口”轮不到，系统留的调大小边也只有 3 点宽很难拖中；
+    /// 所以自己处理：
+    /// - 按在边上（8 点内）或角上（18 点内）拖 → 改大小（和 DailyPlan 一样）
+    /// - 按在别处，移动超过 3 点 → 跟着鼠标挪窗口
+    /// - 只是轻点 → 照常交给界面（单词弹例句）
     private var downAt: CGPoint?        // 按下时鼠标在屏幕上的位置（屏幕坐标，跟窗口挪没挪无关）
-    private var originAtDown: NSPoint = .zero
+    private var frameAtDown: NSRect = .zero
     private var dragging = false
+    private var edgesAtDown = (x: 0, y: 0)   // 改大小时抓的是哪条边：x -1 左 / 1 右，y -1 下 / 1 上
+
+    static let edge: CGFloat = 8, corner: CGFloat = 18
+
+    /// 窗口里这一点算不算在边上 / 角上
+    func edges(at p: NSPoint) -> (x: Int, y: Int) {
+        let w = frame.width, h = frame.height, t = Self.edge, c = Self.corner
+        var ex = 0, ey = 0
+        if p.x < t { ex = -1 } else if p.x > w - t { ex = 1 }
+        if p.y < t { ey = -1 } else if p.y > h - t { ey = 1 }
+        // 靠近角：贴着一条边、又离另一条边不远，就当成抓角（斜着拉）
+        if ex != 0 && ey == 0 { if p.y < c { ey = -1 } else if p.y > h - c { ey = 1 } }
+        if ey != 0 && ex == 0 { if p.x < c { ex = -1 } else if p.x > w - c { ex = 1 } }
+        return (ex, ey)
+    }
 
     override func sendEvent(_ e: NSEvent) {
         switch e.type {
         case .leftMouseDown:
             downAt = Self.screenPoint(e)
-            originAtDown = frame.origin
+            frameAtDown = frame
             dragging = false
+            edgesAtDown = styleMask.contains(.resizable) ? edges(at: e.locationInWindow) : (0, 0)
+            if edgesAtDown != (0, 0) { return }      // 在边上：这次是改大小，不交给界面
         case .leftMouseDragged:
             if let start = downAt {
                 let now = Self.screenPoint(e)
                 let dx = now.x - start.x, dy = -(now.y - start.y)   // 屏幕坐标 y 向下，窗口坐标 y 向上
+                if edgesAtDown != (0, 0) {
+                    resize(dx: dx, dy: dy)
+                    return
+                }
                 if !dragging && dx * dx + dy * dy > 9 { dragging = true }
                 if dragging {
-                    setFrameOrigin(NSPoint(x: originAtDown.x + dx, y: originAtDown.y + dy))
+                    setFrameOrigin(NSPoint(x: frameAtDown.origin.x + dx, y: frameAtDown.origin.y + dy))
                     return
                 }
             }
         case .leftMouseUp:
-            let wasDragging = dragging
+            let handled = dragging || edgesAtDown != (0, 0)
             downAt = nil
             dragging = false
-            if wasDragging {
-                saveFrame(usingName: "WordNoteWidget")   // 记住新位置
-                // 让界面收到一个“在按下的地方松手”，按钮不会卡在按下的样子，也不会当成点到别处
+            edgesAtDown = (0, 0)
+            if handled {
+                saveFrame(usingName: "WordNoteWidget")   // 记住新位置 / 大小
                 return
             }
         default:
@@ -144,9 +168,70 @@ final class WidgetPanel: NSPanel {
         super.sendEvent(e)
     }
 
+    private func resize(dx: CGFloat, dy: CGFloat) {
+        var f = frameAtDown
+        let minW = max(minSize.width, 120), minH = max(minSize.height, 80)
+        switch edgesAtDown.x {
+        case 1: f.size.width = max(minW, frameAtDown.width + dx)
+        case -1:
+            let w = max(minW, frameAtDown.width - dx)
+            f.origin.x = frameAtDown.maxX - w; f.size.width = w
+        default: break
+        }
+        switch edgesAtDown.y {
+        case 1: f.size.height = max(minH, frameAtDown.height + dy)
+        case -1:
+            let h = max(minH, frameAtDown.height - dy)
+            f.origin.y = frameAtDown.maxY - h; f.size.height = h
+        default: break
+        }
+        setFrame(f, display: true)
+    }
+
     /// 鼠标在整个屏幕上的位置：用事件自带的全局坐标，不用“窗口里的位置”（窗口一挪那个就变了）
     private static func screenPoint(_ e: NSEvent) -> CGPoint {
         e.cgEvent?.location ?? CGPoint(x: NSEvent.mouseLocation.x, y: -NSEvent.mouseLocation.y)
+    }
+}
+
+/// 组件最底下那层：鼠标放到边上 / 角上时换成调大小的箭头（App 在后台也尽量换）
+final class WidgetContainer: NSView {
+    private var area: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let a = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        area = a
+    }
+    override func mouseMoved(with event: NSEvent) { updateCursor(event) }
+    override func mouseEntered(with event: NSEvent) { updateCursor(event) }
+    override func mouseExited(with event: NSEvent) { NSCursor.arrow.set() }
+
+    private func updateCursor(_ event: NSEvent) {
+        guard let w = window as? WidgetPanel, w.styleMask.contains(.resizable) else { return }
+        let (ex, ey) = w.edges(at: event.locationInWindow)
+        Self.cursor(ex: ex, ey: ey).set()
+    }
+
+    static func cursor(ex: Int, ey: Int) -> NSCursor {
+        if ex == 0 && ey == 0 { return .arrow }
+        if #available(macOS 15.0, *) {
+            let pos: NSCursor.FrameResizePosition
+            switch (ex, ey) {
+            case (-1, 1): pos = .topLeft
+            case (1, 1): pos = .topRight
+            case (-1, -1): pos = .bottomLeft
+            case (1, -1): pos = .bottomRight
+            case (-1, 0): pos = .left
+            case (1, 0): pos = .right
+            case (0, 1): pos = .top
+            default: pos = .bottom
+            }
+            return .frameResize(position: pos, directions: .all)
+        }
+        return ey == 0 ? .resizeLeftRight : (ex == 0 ? .resizeUpDown : .crosshair)
     }
 }
 
@@ -259,7 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.minSize = NSSize(width: 180, height: 120)
         p.setFrameAutosaveName("WordNoteWidget")
 
-        let container = NSView()
+        let container = WidgetContainer()
         // 最底下：壁纸那一块（桌面模式用）
         let backdrop = WallpaperBackdrop(frame: container.bounds)
         backdrop.autoresizingMask = [.width, .height]
