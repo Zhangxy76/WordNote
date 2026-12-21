@@ -48,8 +48,16 @@ final class WidgetSettings: ObservableObject {
     @Published var widgetVisible: Bool { didSet { d.set(widgetVisible, forKey: "widgetVisible"); changed.send() } }
     @Published var mode: ListMode { didSet { d.set(mode.rawValue, forKey: "listMode") } }
     /// 玻璃加深：0 系统原样、1 加一点深色、2 再深一些
-    @Published var glassLevel: Int { didSet { d.set(glassLevel, forKey: "glassLevel"); changed.send() } }
-    static let glassLevelNames = ["清透", "暗透", "黑透"]   // 清透 = 像系统小组件；黑透 = 背后很亮时字也看得清
+    /// 背景：0 跟随系统（默认：系统浅色 = 透亮，深色 = 暗透）、1 透亮、2 清透、3 暗透、4 黑透
+    @Published var bgStyle: Int { didSet { d.set(bgStyle, forKey: "bgStyle"); changed.send() } }
+    static let bgStyleNames = ["跟随系统（白天透亮、晚上暗透）", "透亮", "清透", "暗透", "黑透"]
+    static let bgStyleShort = ["跟随系统", "透亮", "清透", "暗透", "黑透"]
+    /// 现在实际用哪一档（跟随系统时看系统是浅色还是深色）
+    var resolvedBgStyle: Int {
+        guard bgStyle == 0 else { return bgStyle }
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark ? 3 : 1
+    }
     /// 在程序坞显示图标（默认显示；关掉就只在菜单栏，⌘Tab 里也没有）
     @Published var showInDock: Bool { didSet { d.set(showInDock, forKey: "showInDock"); dockChanged.send() } }
     let dockChanged = PassthroughSubject<Void, Never>()
@@ -80,7 +88,7 @@ final class WidgetSettings: ObservableObject {
         desktopMode = d.bool(forKey: "desktopMode")
         widgetVisible = d.bool(forKey: "widgetVisible")
         mode = ListMode(rawValue: d.string(forKey: "listMode") ?? "") ?? .today
-        glassLevel = d.object(forKey: "glassLevel") as? Int ?? 0
+        bgStyle = min(max(d.object(forKey: "bgStyle") as? Int ?? 0, 0), 4)
         let f = d.object(forKey: "widgetFontSize") as? Double ?? 13
         fontSize = min(max(f, Self.fontRange.lowerBound), Self.fontRange.upperBound)
     }
@@ -109,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let services = ServiceProvider()
     private var dayTimer: Timer?
     private var trustTimer: Timer?
+    private var appearanceObs: NSKeyValueObservation?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
@@ -130,6 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         WidgetSettings.shared.changed.receive(on: RunLoop.main)
             .sink { [weak self] in self?.applyWidgetMode() }.store(in: &bag)
+        // 系统浅色 / 深色切换（比如设成“自动”，天黑了变深色）：背景跟着变
+        appearanceObs = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
+            DispatchQueue.main.async { AppDelegate.shared.applyGlassTint() }
+        }
         WidgetSettings.shared.dockChanged.receive(on: RunLoop.main)
             .sink { [weak self] in self?.applyDock(reshow: true) }.store(in: &bag)
 
@@ -200,7 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.becomesKeyOnlyIfNeeded = true                 // 点单词、拖动都不变成当前窗口，玻璃保持小组件的样子
-        p.appearance = NSAppearance(named: .darkAqua)   // 白字，跟系统小组件一样
+        p.appearance = NSAppearance(named: .darkAqua)   // 先用深色；背景是“透亮”时 applyGlassTint 会换成浅色（黑字）
         p.minSize = NSSize(width: 180, height: 120)
         p.setFrameAutosaveName("WordNoteWidget")
 
@@ -266,19 +279,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var widgetBackdrop: WallpaperBackdrop?
     private var widgetShade: NSView?
 
-    /// 背景：桌面模式用“壁纸那一块 + 轻模糊 + 压暗”（和系统小组件一样）；别的模式或读不到壁纸时用系统玻璃 + 压暗
-    /// 压暗程度：0 清透（像系统小组件，默认）、1 暗透、2 黑透（背后很亮时字更清楚）
+    /// 背景：桌面模式用“壁纸那一块 + 轻模糊 + 一层白 / 黑”（和系统小组件一样）；别的模式或读不到壁纸时用系统玻璃 + 同样的颜色
+    /// 透亮 = 浅色（黑字），清透 / 暗透 / 黑透 = 深色（白字）越来越暗；跟随系统时白天透亮、晚上暗透
     func applyGlassTint() {
-        guard let glass = widgetGlass, let backdrop = widgetBackdrop, let shade = widgetShade else { return }
-        let level = max(0, min(2, WidgetSettings.shared.glassLevel))
+        guard let glass = widgetGlass, let backdrop = widgetBackdrop, let shade = widgetShade, let p = widget else { return }
+        let style = WidgetSettings.shared.resolvedBgStyle
+        let light = style == 1
+        let want = NSAppearance(named: light ? .aqua : .darkAqua)
+        if p.appearance?.name != want?.name { p.appearance = want }
+        backdrop.setLight(light)
+
         let useWallpaper = WidgetSettings.shared.desktopMode && backdrop.refresh()
         backdrop.isHidden = !useWallpaper
         shade.isHidden = !useWallpaper
         glass.isHidden = useWallpaper
+        // 盖在壁纸上的颜色：透亮是一层白，其余是一层黑
+        let overlay: NSColor = light ? NSColor(white: 1, alpha: 0.50)
+            : NSColor(white: 0.02, alpha: [2: 0.26, 3: 0.40, 4: 0.56][style] ?? 0.40)
         if useWallpaper {
-            shade.layer?.backgroundColor = NSColor(white: 0.02, alpha: [0.26, 0.40, 0.56][level]).cgColor
+            shade.layer?.backgroundColor = overlay.cgColor
         } else {
-            let tint = NSColor(white: 0.03, alpha: [0.38, 0.52, 0.66][level])
+            let tint: NSColor = light ? NSColor(white: 1, alpha: 0.40)
+                : NSColor(white: 0.03, alpha: [2: 0.38, 3: 0.52, 4: 0.66][style] ?? 0.52)
             if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
                 g.tintColor = tint
             } else {
@@ -286,7 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 glass.layer?.backgroundColor = tint.cgColor
             }
         }
-        widget?.invalidateShadow()
+        p.invalidateShadow()
     }
 
     private func applyWidgetMode() {

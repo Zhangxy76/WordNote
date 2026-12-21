@@ -25,6 +25,11 @@ final class WallpaperBackdrop: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// 浅色背景时细边亮一点
+    func setLight(_ light: Bool) {
+        layer?.borderColor = NSColor(white: 1, alpha: light ? 0.35 : 0.13).cgColor
+    }
+
     /// 设置里选的壁纸副本（存在 WordNote 自己的文件夹里）
     static var savedCopy: URL? {
         let dir = WordStore.folder

@@ -432,16 +432,18 @@ struct SettingsView: View {
                         Text("\(Int(ws.fontSize))").monospacedDigit().foregroundStyle(.secondary).frame(width: 22)
                     }
                 }
-                Picker("背景", selection: $ws.glassLevel) {
-                    ForEach(0..<3) { Text(WidgetSettings.glassLevelNames[$0]).tag($0) }
+                Picker("背景", selection: $ws.bgStyle) {
+                    ForEach(0..<5) { Text(WidgetSettings.bgStyleShort[$0]).tag($0) }
                 }
+                Text(ws.bgStyle == 0 ? "白天（系统浅色）透亮、晚上（系统深色）暗透。系统设置 → 外观 选“自动”，就会按时间自己换"
+                     : "透亮是浅色黑字；清透、暗透、黑透是深色白字，一个比一个暗").font(.caption).foregroundStyle(.secondary)
                 LabeledContent("桌面模式背景用的壁纸") {
                     HStack {
                         Text(wallpaperStatus).font(.caption).foregroundStyle(.secondary)
                         Button("选择壁纸图片…", action: pickWallpaper)
                     }
                 }
-                Text("组件可以拖动、拉大小；右键组件、或鼠标移到组件上点右上角的小图钉，也能改这些。").font(.caption).foregroundStyle(.secondary)
+                Text("组件可以拖动、拉大小；右键组件也能改这些；组件右上角第四个点（虚线圈）点开可以换固定方式。").font(.caption).foregroundStyle(.secondary)
             }
             Section("其他") {
                 Toggle("在程序坞显示", isOn: $ws.showInDock)

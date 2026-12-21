@@ -12,10 +12,18 @@ struct WidgetView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Spacer()
-                // 固定方式的小图钉：平时藏着，鼠标移到组件上才出现（组件尽量干净）
-                WindowModeMenu()
-                    .opacity(hovering ? 1 : 0)
-                    .animation(.easeInOut(duration: 0.15), value: hovering)
+                // 打开 App（去改意思、加句子）：平时藏着，鼠标移到组件上才出现（组件尽量干净）
+                Button { AppDelegate.shared.openMainWindow(section: .words) } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .padding(2)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("打开 WordNote（改意思、加句子）")
+                .opacity(hovering ? 1 : 0)
+                .animation(.easeInOut(duration: 0.15), value: hovering)
                 ModeDots(mode: $settings.mode)
             }
             .padding(.top, 12)
@@ -54,24 +62,52 @@ struct WidgetView: View {
     }
 }
 
-/// 三个横排小点：实心 = 当前视图，点空心的切换（不要字）
+/// 横排小点：前三个切 今天 / 昨天 / 全部（实心 = 当前），第四个（隔开一点）点开选固定方式
 struct ModeDots: View {
     @Binding var mode: ListMode
     var body: some View {
         HStack(spacing: 2) {
             ForEach(ListMode.allCases, id: \.self) { m in
-                Button { mode = m } label: {
-                    Circle()
-                        .fill(m == mode ? Color.primary.opacity(0.75) : Color.clear)
-                        .overlay(Circle().stroke(Color.primary.opacity(0.55), lineWidth: 1))
-                        .frame(width: 6, height: 6)
-                        .padding(4)              // 点的范围大一点，好点中
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(m == .today ? "今天" : (m == .yesterday ? "昨天" : "全部"))
+                Button { mode = m } label: { dot(filled: m == mode) }
+                    .buttonStyle(.plain)
+                    .help(m == .today ? "今天" : (m == .yesterday ? "昨天" : "全部"))
             }
+            WindowModeDot()
+                .padding(.leading, 4)
         }
+    }
+
+    private func dot(filled: Bool) -> some View {
+        Circle()
+            .fill(filled ? Color.primary.opacity(0.75) : Color.clear)
+            .overlay(Circle().stroke(Color.primary.opacity(0.55), lineWidth: 1))
+            .frame(width: 6, height: 6)
+            .padding(4)              // 点的范围大一点，好点中
+            .contentShape(Rectangle())
+    }
+}
+
+/// 第四个点（虚线圈）：点开选 贴在桌面 / 钉住 / 游离（和原来的小图钉一样的菜单）
+struct WindowModeDot: View {
+    @ObservedObject private var s = WidgetSettings.shared
+    var body: some View {
+        Menu {
+            Picker("固定方式", selection: Binding(get: { s.windowMode }, set: { s.windowMode = $0 })) {
+                ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.detail).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: "circle.dotted")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .controlSize(.mini)
+        .fixedSize()
+        .scaleEffect(0.78)              // 菜单按钮的图标有最小尺寸，缩到和另外三个点一样大
+        .frame(width: 14, height: 14)
+        .help("固定方式：\(s.windowMode.title)（点开换）")
     }
 }
 
@@ -145,27 +181,6 @@ enum Highlight {
     }
 }
 
-/// 组件右上角的小图钉：点开选 贴在桌面 / 钉住 / 游离（和 DailyPlan 一样）
-struct WindowModeMenu: View {
-    @ObservedObject private var s = WidgetSettings.shared
-    var body: some View {
-        Menu {
-            Picker("固定方式", selection: Binding(get: { s.windowMode }, set: { s.windowMode = $0 })) {
-                ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.detail).tag($0) }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            Image(systemName: s.windowMode.icon)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("固定方式：\(s.windowMode.title)")
-    }
-}
-
 /// 组件上右键的菜单
 struct WidgetMenu: View {
     @ObservedObject private var s = WidgetSettings.shared
@@ -181,8 +196,8 @@ struct WidgetMenu: View {
                 Text("自定义（\(Int(s.fontSize))）").tag(s.fontSize)
             }
         }
-        Picker("背景", selection: $s.glassLevel) {
-            ForEach(0..<3) { Text(WidgetSettings.glassLevelNames[$0]).tag($0) }
+        Picker("背景", selection: $s.bgStyle) {
+            ForEach(0..<5) { Text(WidgetSettings.bgStyleNames[$0]).tag($0) }
         }
         Button("隐藏桌面组件") { s.widgetVisible = false }
         Toggle("在程序坞显示", isOn: $s.showInDock)
