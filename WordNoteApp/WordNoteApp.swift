@@ -584,15 +584,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// 透亮 = 壁纸提亮一点、最通透（像白天的系统小组件），清透 / 暗透 / 黑透 = 越来越暗；都是白字。跟随系统时白天透亮、晚上暗透
     func applyGlassTint() {
         guard let glass = widgetGlass, let backdrop = widgetBackdrop, let shade = widgetShade, let p = widget else { return }
-        let style = WidgetSettings.shared.resolvedBgStyle
+        // 退后（= 系统的 vibrant）：只把容器背景减淡到“跟随系统”那一档——白天透亮、晚上暗透，
+        // 白天晚上的区别一直保留；比它深的（黑透等）退后时减到这一档。不改透明度、不加模糊、不叠遮罩（规范 7.4 / 7.5）
+        let picked = WidgetSettings.shared.resolvedBgStyle
+        let systemDark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let style = receded ? min(picked, systemDark ? 3 : 1) : picked
         let light = style == 1
         // 和系统小组件一样：不管哪一档都是白字；透亮只是背景提亮一点、更通透
         let want = NSAppearance(named: .darkAqua)
         if p.appearance?.name != want?.name { p.appearance = want }
         backdrop.setLight(light)
-        // 退后（= 系统的 vibrant）：和系统处理 containerBackground 一样，只把容器背景的底色去掉；
-        // 不改透明度、不加模糊、不叠遮罩（规范 7.4 / 7.5）。内容本来就是不透明灰阶，不用动
-        let rec = receded
 
         // 首选：和 DailyPlan 一样的玻璃——系统玻璃只画亮边，背后（不管是壁纸还是别的窗口）实时轻模糊，再铺一层很薄的底色
         let ownBlur: Bool = {
@@ -606,9 +607,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             glass.isHidden = false
             glass.alphaValue = 1
             if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView { g.tintColor = nil }
-            // 底色：透亮几乎没有，越往后越深；退后时去掉底色只剩模糊（和系统小组件、DailyPlan 一样）。
+            // 底色：透亮几乎没有，越往后越深。
             // 系统只模糊“有颜色的地方”，所以底色至少留一点点
-            let a: CGFloat = rec ? 0.02 : ([1: 0.02, 2: 0.18, 3: 0.35, 4: 0.55][style] ?? 0.35)
+            let a: CGFloat = [1: 0.02, 2: 0.18, 3: 0.35, 4: 0.55][style] ?? 0.35
             shade.layer?.backgroundColor = NSColor(white: 0.08, alpha: a).cgColor
             WindowBlur.set(p, radius: 10)
             p.invalidateShadow()
@@ -625,13 +626,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         backdrop.alphaValue = see
         glass.alphaValue = see
         // 盖在壁纸上的颜色：透亮是一层白，其余是一层黑
-        let overlay: NSColor = rec ? .clear : (light ? NSColor(white: 1, alpha: 0.05)
-            : NSColor(white: 0.02, alpha: [2: 0.18, 3: 0.32, 4: 0.50][style] ?? 0.32))
+        let overlay: NSColor = light ? NSColor(white: 1, alpha: 0.05)
+            : NSColor(white: 0.02, alpha: [2: 0.18, 3: 0.32, 4: 0.50][style] ?? 0.32)
         if useWallpaper {
             shade.layer?.backgroundColor = overlay.cgColor
         } else {
-            let tint: NSColor = rec ? .clear : (light ? NSColor(white: 1, alpha: 0.02)
-                : NSColor(white: 0.03, alpha: [2: 0.28, 3: 0.42, 4: 0.58][style] ?? 0.42))
+            let tint: NSColor = light ? NSColor(white: 1, alpha: 0.02)
+                : NSColor(white: 0.03, alpha: [2: 0.28, 3: 0.42, 4: 0.58][style] ?? 0.42)
             if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
                 g.tintColor = tint
             } else {
