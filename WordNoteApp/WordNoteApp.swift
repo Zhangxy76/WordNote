@@ -742,6 +742,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true   // 屏幕上没有普通窗口
     }
 
+    // MARK: 三指 / 四指都交给系统（和 11fd401 一样）
+    // macOS 只有一个开关同时管调度中心和显示桌面，分不开；用 .transient：两种手势里怎么藏、怎么回来全由系统做，App 不加动画
+
+    /// 三种固定方式都一样用 .transient（置顶再加 .fullScreenAuxiliary）
+    func applyCollectionBehavior() {
+        guard let p = widget else { return }
+        let s = WidgetSettings.shared
+        var b: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+        if !s.desktopMode && s.pinned { b.insert(.fullScreenAuxiliary) }
+        p.collectionBehavior = b
+    }
+
     private func startRecedeWatch() {
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
@@ -759,15 +771,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if s.desktopMode {
             // 桌面：桌面图标那一层的上面一层（还能正常点），别的窗口会盖住它
             p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-            // .transient：调度中心（三指上划）、显示桌面（四指）等窗口管理场景里，什么时候藏、怎么过渡完全由系统决定，App 不加任何动画（规范 7.2 / 7.5）
-            p.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+            // 三指 / 四指的行为见 applyCollectionBehavior
         } else if s.pinned {
             p.level = .floating
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         } else {
             p.level = .normal
-            p.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle]
         }
+        applyCollectionBehavior()
         if s.widgetVisible { p.orderFrontRegardless() } else { p.orderOut(nil) }
         rebuildStatusMenu()
     }
