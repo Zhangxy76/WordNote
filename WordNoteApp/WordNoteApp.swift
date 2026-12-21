@@ -216,6 +216,11 @@ final class WidgetPanel: NSPanel {
             edgesAtDown = (0, 0)
             if handled {
                 if resized { snapToFamily() }
+                if !resized {
+                    // 挪完（或自由大小改完）：吸附到旁边的系统小组件
+                    let g = Self.snapped(frame, resizing: resized)
+                    if g != frame { setFrame(g, display: true, animate: true) }
+                }
                 saveFrame(usingName: "WordNoteWidget")   // 记住新位置 / 大小
                 return
             }
@@ -233,6 +238,51 @@ final class WidgetPanel: NSPanel {
         if s.sizeFamily != fam { s.sizeFamily = fam } else { applySize(fam) }
     }
 
+    // MARK: 吸附（和系统桌面小组件一样：靠近别的小组件松手，会对齐、隔开固定间距）
+
+    /// 系统桌面小组件看得见的方块（屏幕坐标，左下角原点）。它们是「通知中心」的窗口，窗口 180×180，四周各留 8.5 的空，里面 163×163 才是看得见的
+    static func systemWidgetRects() -> [NSRect] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let primaryH = NSScreen.screens.first?.frame.height ?? 0
+        let inset = (180 - WidgetSize.unit) / 2
+        return list.compactMap { w in
+            guard (w[kCGWindowOwnerName as String] as? String).map({ $0 == "通知中心" || $0 == "Notification Center" }) == true,
+                  let lay = w[kCGWindowLayer as String] as? Int, lay < 0,     // 桌面那一层（通知中心面板本身不算）
+                  let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let cg = CGRect(dictionaryRepresentation: b as CFDictionary),
+                  cg.width < 1200, cg.height < 1200 else { return nil }
+            let r = NSRect(x: cg.minX, y: primaryH - cg.maxY, width: cg.width, height: cg.height)
+            return r.insetBy(dx: inset, dy: inset)
+        }
+    }
+
+    /// 算吸附后的位置：边对齐，或隔开一个间距（17）挨着；只在 24 点以内才吸
+    static func snapped(_ f: NSRect, resizing: Bool) -> NSRect {
+        let others = systemWidgetRects()
+        guard !others.isEmpty else { return f }
+        let gap = WidgetSize.gap, reach: CGFloat = 24
+        var best: (dx: CGFloat?, dy: CGFloat?) = (nil, nil)
+        func consider(_ d: CGFloat, _ cur: inout CGFloat?) {
+            if abs(d) <= reach, cur == nil || abs(d) < abs(cur!) { cur = d }
+        }
+        for o in others {
+            // 只看附近的：上下或左右离得不远
+            let nearX = f.maxX > o.minX - gap - reach && f.minX < o.maxX + gap + reach
+            let nearY = f.maxY > o.minY - gap - reach && f.minY < o.maxY + gap + reach
+            guard nearX && nearY else { continue }
+            // 横向：左边对左边、右边对右边、挨在右边、挨在左边
+            for d in [o.minX - f.minX, o.maxX - f.maxX, (o.maxX + gap) - f.minX, (o.minX - gap) - f.maxX] { consider(d, &best.dx) }
+            // 纵向：上对上、下对下、挨在下面、挨在上面
+            for d in [o.maxY - f.maxY, o.minY - f.minY, (o.minY - gap) - f.maxY, (o.maxY + gap) - f.minY] { consider(d, &best.dy) }
+        }
+        var g = f
+        g.origin.x += best.dx ?? 0
+        g.origin.y += best.dy ?? 0
+        // 吸完不能和别的小组件叠在一起：叠了就不吸
+        if others.contains(where: { $0.insetBy(dx: 1, dy: 1).intersects(g) }) && !others.contains(where: { $0.insetBy(dx: 1, dy: 1).intersects(f) }) { return f }
+        return g
+    }
+
     /// 按规格改大小：抓的是哪边就保持对边不动（没抓边时保持左上角不动）
     func applySize(_ fam: WidgetSize) {
         guard let sz = fam.size else { return }
@@ -248,6 +298,7 @@ final class WidgetPanel: NSPanel {
             if f.maxY > vis.maxY { f.origin.y = vis.maxY - f.height }
             if f.minY < vis.minY { f.origin.y = vis.minY }
         }
+        f = Self.snapped(f, resizing: false)
         setFrame(f, display: true, animate: true)
     }
     var edgesAtDownForSnap = (x: 0, y: 0)
