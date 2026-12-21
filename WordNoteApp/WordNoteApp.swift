@@ -484,7 +484,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.isMovableByWindowBackground = true
         p.isOpaque = false
         p.backgroundColor = .clear
-        p.hasShadow = true
+        p.hasShadow = false   // 系统桌面小组件没有投影；有投影时会沿着圆角画出一圈硬的深色细边，看着不圆滑
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.becomesKeyOnlyIfNeeded = true                 // 点单词、拖动都不变成当前窗口，玻璃保持小组件的样子
@@ -512,6 +512,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         glass.autoresizingMask = [.width, .height]
         container.addSubview(glass)
         widgetGlass = glass
+        // 细亮边（系统小组件四周那圈柔和的亮边），连续圆角
+        let rim = NSView(frame: container.bounds)
+        rim.autoresizingMask = [.width, .height]
+        rim.wantsLayer = true
+        rim.layer?.cornerRadius = 22
+        rim.layer?.cornerCurve = .continuous
+        rim.layer?.borderWidth = 1
+        rim.layer?.borderColor = NSColor(white: 1, alpha: 0.16).cgColor
+        container.addSubview(rim)
         let host = NSHostingView(rootView: WidgetView())
         host.frame = container.bounds
         host.autoresizingMask = [.width, .height]
@@ -635,7 +644,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true   // 屏幕上没有普通窗口
     }
 
+    // MARK: 调度中心里藏起来（和系统桌面小组件一样；显示桌面时照常显示）
+    // 系统没有“调度中心打开了”的通知；打开时程序坞会盖一个全屏窗口（显示桌面时没有），每 0.2 秒看一眼
+
+    private var mcTimer: Timer?
+    private var inMissionControl = false
+
+    static func missionControlOpen() -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let screens = NSScreen.screens.map(\.frame.size)
+        return list.contains { w in
+            guard (w[kCGWindowOwnerName as String] as? String).map({ $0 == "Dock" || $0 == "程序坞" }) == true,
+                  (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
+                  let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { return false }
+            return screens.contains { abs($0.width - r.width) < 1 && abs($0.height - r.height) < 1 }
+        }
+    }
+
+    private func watchMissionControl() {
+        mcTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
+            let open = Self.missionControlOpen()
+            guard let d = AppDelegate.shared, open != d.inMissionControl, let p = d.widget else { return }
+            d.inMissionControl = open
+            p.ignoresMouseEvents = open
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = open ? 0.15 : 0.25
+                p.animator().alphaValue = open ? 0 : 1
+            }
+        }
+    }
+
     private func startRecedeWatch() {
+        watchMissionControl()
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
             AppDelegate.shared.updateRecede()
@@ -652,6 +693,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if s.desktopMode {
             // 贴在桌面上：桌面图标那一层的上面一层（还能正常点），别的窗口会盖住它
             p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+            // .stationary：显示桌面时还在（调度中心里另外淡出，见 watchMissionControl）
             p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         } else if s.pinned {
             p.level = .floating
