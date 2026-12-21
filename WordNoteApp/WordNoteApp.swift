@@ -100,6 +100,16 @@ final class WidgetSettings: ObservableObject {
     /// 在程序坞显示图标（默认显示；关掉就只在菜单栏，⌘Tab 里也没有）
     @Published var showInDock: Bool { didSet { d.set(showInDock, forKey: "showInDock"); dockChanged.send() } }
     let dockChanged = PassthroughSubject<Void, Never>()
+    /// 小组件样式（和 系统设置 → 桌面与程序坞 → 小组件样式 一样）：0 跟随系统（默认）、1 自动（不操作时退后）、2 单色（一直退后）、3 全彩（一直不退后）
+    @Published var colorStyle: Int { didSet { d.set(colorStyle, forKey: "widgetColorStyle"); changed.send() } }
+    static let colorStyleNames = ["跟随系统", "自动", "单色", "全彩"]
+    /// 实际用哪种：1 自动 / 2 单色 / 3 全彩
+    var resolvedColorStyle: Int {
+        guard colorStyle == 0 else { return colorStyle }
+        // 系统的小组件样式：0 自动、1 单色、2 全彩（读不到就当自动）
+        let sys = UserDefaults(suiteName: "com.apple.widgets")?.object(forKey: "widgetAppearance") as? Int ?? 0
+        return [0: 1, 1: 2, 2: 3][sys] ?? 1
+    }
     /// 组件尺寸规格（默认“大”，和系统小组件的四格一样大）
     @Published var sizeFamily: WidgetSize { didSet { d.set(sizeFamily.rawValue, forKey: "widgetSize"); sizeChanged.send() } }
     let sizeChanged = PassthroughSubject<Void, Never>()
@@ -132,6 +142,7 @@ final class WidgetSettings: ObservableObject {
         mode = ListMode(rawValue: d.string(forKey: "listMode") ?? "") ?? .today
         bgStyle = min(max(d.object(forKey: "bgStyle") as? Int ?? 0, 0), 4)
         sizeFamily = WidgetSize(rawValue: d.string(forKey: "widgetSize") ?? "") ?? .large
+        colorStyle = min(max(d.object(forKey: "widgetColorStyle") as? Int ?? 0, 0), 3)
         let f = d.object(forKey: "widgetFontSize") as? Double ?? 13
         fontSize = min(max(f, Self.fontRange.lowerBound), Self.fontRange.upperBound)
     }
@@ -343,6 +354,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appearanceObs = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
             DispatchQueue.main.async { AppDelegate.shared.applyGlassTint() }
         }
+        startRecedeWatch()
+        WidgetSettings.shared.changed.receive(on: RunLoop.main)
+            .sink { AppDelegate.shared.updateRecede() }.store(in: &bag)
         WidgetSettings.shared.sizeChanged.receive(on: RunLoop.main)
             .sink { [weak self] in
                 guard let w = self?.widget else { return }
@@ -499,13 +513,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let want = NSAppearance(named: .darkAqua)
         if p.appearance?.name != want?.name { p.appearance = want }
         backdrop.setLight(light)
+        let rec = receded
+        if backdrop.receded != rec { backdrop.receded = rec }
 
         let useWallpaper = WidgetSettings.shared.desktopMode && backdrop.refresh()
         backdrop.isHidden = !useWallpaper
         shade.isHidden = !useWallpaper
         glass.isHidden = useWallpaper
         // 加一点透明的感觉：背景本身也半透明，能直接透出后面一点（字不受影响）
-        let see: CGFloat = [1: 0.80, 2: 0.84, 3: 0.88, 4: 0.94][style] ?? 0.88
+        // 退后时再透一点（像系统小组件退到桌面后面）
+        let see: CGFloat = ([1: 0.80, 2: 0.84, 3: 0.88, 4: 0.94][style] ?? 0.88) * (rec ? 0.82 : 1)
         backdrop.alphaValue = see
         glass.alphaValue = see
         // 盖在壁纸上的颜色：透亮是一层白，其余是一层黑
@@ -524,6 +541,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         p.invalidateShadow()
+    }
+
+    // MARK: 退后（文档 widget-reference 2.5：Mac 桌面上不操作时，小组件退后、去色、模糊）
+
+    /// 现在是不是“退后”状态
+    private(set) var receded = false
+    private var widgetHovered = false
+    private var recedeTimer: Timer?
+
+    /// 组件上有鼠标：算在操作，不退后
+    func setWidgetHovered(_ h: Bool) {
+        widgetHovered = h
+        updateRecede()
+    }
+
+    /// 判断要不要退后：自动模式下，你在用别的 App 时退后；点一下桌面、用 WordNote、鼠标放在组件上时变回全彩
+    func updateRecede() {
+        let want: Bool
+        switch WidgetSettings.shared.resolvedColorStyle {
+        case 2: want = true          // 单色：一直退后
+        case 3: want = false         // 全彩：一直不退后
+        default: want = !(widgetHovered || NSApp.isActive || Self.desktopFocused())
+        }
+        if want != receded {
+            receded = want
+            applyGlassTint()
+        }
+    }
+
+    /// 桌面是不是当前在用的：访达在最前面，而且最前面的普通窗口不是访达的窗口（= 点了桌面）
+    static func desktopFocused() -> Bool {
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder" else { return false }
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  (w[kCGWindowOwnerPID as String] as? Int32) != myPID else { continue }
+            return (w[kCGWindowOwnerName as String] as? String) != "Finder" && (w[kCGWindowOwnerName as String] as? String) != "访达"
+                ? true : false
+        }
+        return true   // 屏幕上没有普通窗口
+    }
+
+    private func startRecedeWatch() {
+        let nc = NSWorkspace.shared.notificationCenter
+        nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
+            AppDelegate.shared.updateRecede()
+        }
+        // 访达窗口开开关关、点桌面不一定换 App：每秒看一眼（只算状态，变了才重画）
+        recedeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in AppDelegate.shared.updateRecede() }
+        updateRecede()
     }
 
     private func applyWidgetMode() {

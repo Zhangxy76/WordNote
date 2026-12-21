@@ -424,6 +424,14 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 Text(ws.windowMode.detail).font(.caption).foregroundStyle(.secondary)
+                Picker("小组件样式", selection: $ws.colorStyle) {
+                    ForEach(0..<4) { Text(WidgetSettings.colorStyleNames[$0]).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(["和 系统设置 → 桌面与程序坞 → 小组件样式 一样",
+                      "你在用别的 App 时组件退后（去色、更模糊、更透），点一下桌面或鼠标移上来变回全彩",
+                      "一直是退后的样子（去色）",
+                      "一直全彩，不退后"][ws.colorStyle]).font(.caption).foregroundStyle(.secondary)
                 Picker("尺寸", selection: $ws.sizeFamily) {
                     ForEach(WidgetSize.allCases, id: \.self) { Text($0.short).tag($0) }
                 }

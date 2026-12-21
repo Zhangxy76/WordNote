@@ -62,7 +62,7 @@ struct WidgetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0; AppDelegate.shared.setWidgetHovered($0) }
         .contextMenu { WidgetMenu() }
     }
 
@@ -203,6 +203,9 @@ struct WidgetMenu: View {
         Divider()
         Picker("固定方式", selection: Binding(get: { s.windowMode }, set: { s.windowMode = $0 })) {
             ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.detail).tag($0) }
+        }
+        Picker("小组件样式", selection: $s.colorStyle) {
+            ForEach(0..<4) { Text(WidgetSettings.colorStyleNames[$0]).tag($0) }
         }
         Picker("尺寸", selection: $s.sizeFamily) {
             ForEach(WidgetSize.allCases, id: \.self) { Text($0.title).tag($0) }
