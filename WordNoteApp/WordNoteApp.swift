@@ -106,6 +106,48 @@ enum LoginItem {
 final class WidgetPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// 组件里到处都能点（单词弹例句、右键菜单），系统“按住背景拖窗口”轮不到；
+    /// 所以自己拖：按下后移动超过 3 点就跟着鼠标挪窗口（这次松手不算点击），只是点一下就照常交给界面
+    private var downAt: CGPoint?        // 按下时鼠标在屏幕上的位置（屏幕坐标，跟窗口挪没挪无关）
+    private var originAtDown: NSPoint = .zero
+    private var dragging = false
+
+    override func sendEvent(_ e: NSEvent) {
+        switch e.type {
+        case .leftMouseDown:
+            downAt = Self.screenPoint(e)
+            originAtDown = frame.origin
+            dragging = false
+        case .leftMouseDragged:
+            if let start = downAt {
+                let now = Self.screenPoint(e)
+                let dx = now.x - start.x, dy = -(now.y - start.y)   // 屏幕坐标 y 向下，窗口坐标 y 向上
+                if !dragging && dx * dx + dy * dy > 9 { dragging = true }
+                if dragging {
+                    setFrameOrigin(NSPoint(x: originAtDown.x + dx, y: originAtDown.y + dy))
+                    return
+                }
+            }
+        case .leftMouseUp:
+            let wasDragging = dragging
+            downAt = nil
+            dragging = false
+            if wasDragging {
+                saveFrame(usingName: "WordNoteWidget")   // 记住新位置
+                // 让界面收到一个“在按下的地方松手”，按钮不会卡在按下的样子，也不会当成点到别处
+                return
+            }
+        default:
+            break
+        }
+        super.sendEvent(e)
+    }
+
+    /// 鼠标在整个屏幕上的位置：用事件自带的全局坐标，不用“窗口里的位置”（窗口一挪那个就变了）
+    private static func screenPoint(_ e: NSEvent) -> CGPoint {
+        e.cgEvent?.location ?? CGPoint(x: NSEvent.mouseLocation.x, y: -NSEvent.mouseLocation.y)
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -294,14 +336,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         backdrop.isHidden = !useWallpaper
         shade.isHidden = !useWallpaper
         glass.isHidden = useWallpaper
+        // 加一点透明的感觉：背景本身也半透明，能直接透出后面一点（字不受影响）
+        let see: CGFloat = [1: 0.80, 2: 0.84, 3: 0.88, 4: 0.94][style] ?? 0.88
+        backdrop.alphaValue = see
+        glass.alphaValue = see
         // 盖在壁纸上的颜色：透亮是一层白，其余是一层黑
-        let overlay: NSColor = light ? NSColor(white: 1, alpha: 0.10)
-            : NSColor(white: 0.02, alpha: [2: 0.26, 3: 0.40, 4: 0.56][style] ?? 0.40)
+        let overlay: NSColor = light ? NSColor(white: 1, alpha: 0.05)
+            : NSColor(white: 0.02, alpha: [2: 0.18, 3: 0.32, 4: 0.50][style] ?? 0.32)
         if useWallpaper {
             shade.layer?.backgroundColor = overlay.cgColor
         } else {
-            let tint: NSColor = light ? NSColor(white: 1, alpha: 0.06)
-                : NSColor(white: 0.03, alpha: [2: 0.38, 3: 0.52, 4: 0.66][style] ?? 0.52)
+            let tint: NSColor = light ? NSColor(white: 1, alpha: 0.02)
+                : NSColor(white: 0.03, alpha: [2: 0.28, 3: 0.42, 4: 0.58][style] ?? 0.42)
             if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
                 g.tintColor = tint
             } else {
