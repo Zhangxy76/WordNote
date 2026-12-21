@@ -280,12 +280,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var widgetShade: NSView?
 
     /// 背景：桌面模式用“壁纸那一块 + 轻模糊 + 一层白 / 黑”（和系统小组件一样）；别的模式或读不到壁纸时用系统玻璃 + 同样的颜色
-    /// 透亮 = 浅色（黑字），清透 / 暗透 / 黑透 = 深色（白字）越来越暗；跟随系统时白天透亮、晚上暗透
+    /// 透亮 = 壁纸提亮一点、最通透（像白天的系统小组件），清透 / 暗透 / 黑透 = 越来越暗；都是白字。跟随系统时白天透亮、晚上暗透
     func applyGlassTint() {
         guard let glass = widgetGlass, let backdrop = widgetBackdrop, let shade = widgetShade, let p = widget else { return }
         let style = WidgetSettings.shared.resolvedBgStyle
         let light = style == 1
-        let want = NSAppearance(named: light ? .aqua : .darkAqua)
+        // 和系统小组件一样：不管哪一档都是白字；透亮只是背景提亮一点、更通透
+        let want = NSAppearance(named: .darkAqua)
         if p.appearance?.name != want?.name { p.appearance = want }
         backdrop.setLight(light)
 
@@ -294,12 +295,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         shade.isHidden = !useWallpaper
         glass.isHidden = useWallpaper
         // 盖在壁纸上的颜色：透亮是一层白，其余是一层黑
-        let overlay: NSColor = light ? NSColor(white: 1, alpha: 0.50)
+        let overlay: NSColor = light ? NSColor(white: 1, alpha: 0.10)
             : NSColor(white: 0.02, alpha: [2: 0.26, 3: 0.40, 4: 0.56][style] ?? 0.40)
         if useWallpaper {
             shade.layer?.backgroundColor = overlay.cgColor
         } else {
-            let tint: NSColor = light ? NSColor(white: 1, alpha: 0.40)
+            let tint: NSColor = light ? NSColor(white: 1, alpha: 0.06)
                 : NSColor(white: 0.03, alpha: [2: 0.38, 3: 0.52, 4: 0.66][style] ?? 0.52)
             if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
                 g.tintColor = tint

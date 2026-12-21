@@ -436,7 +436,7 @@ struct SettingsView: View {
                     ForEach(0..<5) { Text(WidgetSettings.bgStyleShort[$0]).tag($0) }
                 }
                 Text(ws.bgStyle == 0 ? "白天（系统浅色）透亮、晚上（系统深色）暗透。系统设置 → 外观 选“自动”，就会按时间自己换"
-                     : "透亮是浅色黑字；清透、暗透、黑透是深色白字，一个比一个暗").font(.caption).foregroundStyle(.secondary)
+                     : "透亮最通透（像白天的系统小组件）；清透、暗透、黑透一个比一个暗，背后很亮时字更清楚").font(.caption).foregroundStyle(.secondary)
                 LabeledContent("桌面模式背景用的壁纸") {
                     HStack {
                         Text(wallpaperStatus).font(.caption).foregroundStyle(.secondary)
