@@ -41,6 +41,45 @@ enum WidgetWindowMode: String, CaseIterable {
     }
 }
 
+/// 组件尺寸：和 Mac 桌面上的系统小组件一样几种规格（按这台 Mac 上系统小组件实测：小号约 163，间隔约 17）
+enum WidgetSize: String, CaseIterable {
+    case small, medium, large, extraLarge, free
+    static let unit: CGFloat = 163, gap: CGFloat = 17
+    var size: NSSize? {
+        let u = Self.unit, g = Self.gap
+        switch self {
+        case .small: return NSSize(width: u, height: u)
+        case .medium: return NSSize(width: 2 * u + g, height: u)
+        case .large: return NSSize(width: 2 * u + g, height: 2 * u + g)
+        case .extraLarge: return NSSize(width: 4 * u + 3 * g, height: 2 * u + g)
+        case .free: return nil
+        }
+    }
+    var title: String {
+        switch self {
+        case .small: return "小（和系统小号一样）"
+        case .medium: return "中（两格宽）"
+        case .large: return "大（四格）"
+        case .extraLarge: return "特大（八格）"
+        case .free: return "自由大小（拖成多大就多大）"
+        }
+    }
+    var short: String {
+        switch self {
+        case .small: return "小"; case .medium: return "中"; case .large: return "大"
+        case .extraLarge: return "特大"; case .free: return "自由"
+        }
+    }
+    /// 拖边缘松手后对齐到最近的规格
+    static func nearest(to s: NSSize) -> WidgetSize {
+        let fixed: [WidgetSize] = [.small, .medium, .large, .extraLarge]
+        return fixed.min { a, b in
+            let sa = a.size!, sb = b.size!
+            return hypot(sa.width - s.width, sa.height - s.height) < hypot(sb.width - s.width, sb.height - s.height)
+        }!
+    }
+}
+
 final class WidgetSettings: ObservableObject {
     static let shared = WidgetSettings()
     @Published var pinned: Bool { didSet { d.set(pinned, forKey: "pinned"); changed.send() } }
@@ -61,6 +100,9 @@ final class WidgetSettings: ObservableObject {
     /// 在程序坞显示图标（默认显示；关掉就只在菜单栏，⌘Tab 里也没有）
     @Published var showInDock: Bool { didSet { d.set(showInDock, forKey: "showInDock"); dockChanged.send() } }
     let dockChanged = PassthroughSubject<Void, Never>()
+    /// 组件尺寸规格（默认“大”，和系统小组件的四格一样大）
+    @Published var sizeFamily: WidgetSize { didSet { d.set(sizeFamily.rawValue, forKey: "widgetSize"); sizeChanged.send() } }
+    let sizeChanged = PassthroughSubject<Void, Never>()
     /// 组件字号（单词那一行），11–20，默认 13
     @Published var fontSize: Double { didSet { d.set(fontSize, forKey: "widgetFontSize") } }
     static let fontRange: ClosedRange<Double> = 11...20
@@ -89,6 +131,7 @@ final class WidgetSettings: ObservableObject {
         widgetVisible = d.bool(forKey: "widgetVisible")
         mode = ListMode(rawValue: d.string(forKey: "listMode") ?? "") ?? .today
         bgStyle = min(max(d.object(forKey: "bgStyle") as? Int ?? 0, 0), 4)
+        sizeFamily = WidgetSize(rawValue: d.string(forKey: "widgetSize") ?? "") ?? .large
         let f = d.object(forKey: "widgetFontSize") as? Double ?? 13
         fontSize = min(max(f, Self.fontRange.lowerBound), Self.fontRange.upperBound)
     }
@@ -138,6 +181,7 @@ final class WidgetPanel: NSPanel {
             frameAtDown = frame
             dragging = false
             edgesAtDown = styleMask.contains(.resizable) ? edges(at: e.locationInWindow) : (0, 0)
+            edgesAtDownForSnap = edgesAtDown
             if edgesAtDown != (0, 0) { return }      // 在边上：这次是改大小，不交给界面
         case .leftMouseDragged:
             if let start = downAt {
@@ -155,10 +199,12 @@ final class WidgetPanel: NSPanel {
             }
         case .leftMouseUp:
             let handled = dragging || edgesAtDown != (0, 0)
+            let resized = edgesAtDown != (0, 0)
             downAt = nil
             dragging = false
             edgesAtDown = (0, 0)
             if handled {
+                if resized { snapToFamily() }
                 saveFrame(usingName: "WordNoteWidget")   // 记住新位置 / 大小
                 return
             }
@@ -167,6 +213,33 @@ final class WidgetPanel: NSPanel {
         }
         super.sendEvent(e)
     }
+
+    /// 改完大小：不是“自由大小”就对齐到最近的规格（小 / 中 / 大 / 特大），和系统小组件一样整齐
+    private func snapToFamily() {
+        let s = WidgetSettings.shared
+        guard s.sizeFamily != .free else { return }
+        let fam = WidgetSize.nearest(to: frame.size)
+        if s.sizeFamily != fam { s.sizeFamily = fam } else { applySize(fam) }
+    }
+
+    /// 按规格改大小：抓的是哪边就保持对边不动（没抓边时保持左上角不动）
+    func applySize(_ fam: WidgetSize) {
+        guard let sz = fam.size else { return }
+        var f = frame
+        let keepRight = edgesAtDownForSnap.x == -1, keepBottom = edgesAtDownForSnap.y == 1   // 拖左边 → 右边不动；拖上边 → 下边不动
+        f.origin.x = keepRight ? f.maxX - sz.width : f.minX
+        f.origin.y = keepBottom ? f.minY : f.maxY - sz.height
+        f.size = sz
+        // 别跑出屏幕：超出右边 / 下边就往回挪
+        if let vis = (screen ?? NSScreen.main)?.visibleFrame {
+            if f.maxX > vis.maxX { f.origin.x = vis.maxX - f.width }
+            if f.minX < vis.minX { f.origin.x = vis.minX }
+            if f.maxY > vis.maxY { f.origin.y = vis.maxY - f.height }
+            if f.minY < vis.minY { f.origin.y = vis.minY }
+        }
+        setFrame(f, display: true, animate: true)
+    }
+    var edgesAtDownForSnap = (x: 0, y: 0)
 
     private func resize(dx: CGFloat, dy: CGFloat) {
         var f = frameAtDown
@@ -270,6 +343,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appearanceObs = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
             DispatchQueue.main.async { AppDelegate.shared.applyGlassTint() }
         }
+        WidgetSettings.shared.sizeChanged.receive(on: RunLoop.main)
+            .sink { [weak self] in
+                guard let w = self?.widget else { return }
+                w.applySize(WidgetSettings.shared.sizeFamily)
+                w.saveFrame(usingName: "WordNoteWidget")
+            }.store(in: &bag)
+        if WidgetSettings.shared.sizeFamily != .free {
+            widget.edgesAtDownForSnap = (0, 0)
+            widget.applySize(WidgetSettings.shared.sizeFamily)
+        }
         WidgetSettings.shared.dockChanged.receive(on: RunLoop.main)
             .sink { [weak self] in self?.applyDock(reshow: true) }.store(in: &bag)
 
@@ -341,7 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.isReleasedWhenClosed = false
         p.becomesKeyOnlyIfNeeded = true                 // 点单词、拖动都不变成当前窗口，玻璃保持小组件的样子
         p.appearance = NSAppearance(named: .darkAqua)   // 先用深色；背景是“透亮”时 applyGlassTint 会换成浅色（黑字）
-        p.minSize = NSSize(width: 180, height: 120)
+        p.minSize = NSSize(width: 140, height: 100)   // 系统小号约 163，要放得下
         p.setFrameAutosaveName("WordNoteWidget")
 
         let container = WidgetContainer()

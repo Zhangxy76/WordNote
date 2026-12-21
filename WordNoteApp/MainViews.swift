@@ -424,6 +424,12 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 Text(ws.windowMode.detail).font(.caption).foregroundStyle(.secondary)
+                Picker("尺寸", selection: $ws.sizeFamily) {
+                    ForEach(WidgetSize.allCases, id: \.self) { Text($0.short).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(ws.sizeFamily == .free ? "拖边缘想多大就多大" : "和系统小组件一样的规格；拖边缘松手后会对齐到最近的一种")
+                    .font(.caption).foregroundStyle(.secondary)
                 LabeledContent("字体大小") {
                     HStack(spacing: 8) {
                         Text("A").font(.system(size: 11))

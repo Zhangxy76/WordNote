@@ -1,5 +1,18 @@
 import SwiftUI
 
+/// 组件用的颜色：按苹果小组件规范，用不透明的灰（不用“白色 + 透明度”），叠在各种背景上都一样清楚
+enum WidgetInk {
+    static let primary = Color(white: 0.97)     // 单词
+    static let secondary = Color(white: 0.78)   // 意思
+    static let tertiary = Color(white: 0.62)    // 提示、小图标、空心点
+}
+
+/// 规范：标准边距 16pt，字号不小于 11pt
+enum WidgetMetrics {
+    static let margin: CGFloat = 16
+    static let minFont: Double = 11
+}
+
 /// 桌面组件：备忘录一样一行一个「单词 意思」，右上角三个小点切 今天 / 昨天 / 全部
 struct WidgetView: View {
     @ObservedObject private var store = WordStore.shared
@@ -15,8 +28,8 @@ struct WidgetView: View {
                 // 打开 App（去改意思、加句子）：平时藏着，鼠标移到组件上才出现（组件尽量干净）
                 Button { AppDelegate.shared.openMainWindow(section: .words) } label: {
                     Image(systemName: "square.and.pencil")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(WidgetInk.tertiary)
                         .padding(2)
                         .contentShape(Rectangle())
                 }
@@ -26,15 +39,15 @@ struct WidgetView: View {
                 .animation(.easeInOut(duration: 0.15), value: hovering)
                 ModeDots(mode: $settings.mode)
             }
-            .padding(.top, 12)
-            .padding(.trailing, 14)
+            .padding(.top, WidgetMetrics.margin - 4)        // 点本身四周有 4 点留白，看起来正好 16
+            .padding(.trailing, WidgetMetrics.margin - 4)
             .padding(.bottom, 2)
 
             if words.isEmpty {
                 Text(emptyHint)
-                    .font(.system(size: size - 1))
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 16)
+                    .font(.system(size: max(WidgetMetrics.minFont, size - 1)))
+                    .foregroundStyle(WidgetInk.tertiary)
+                    .padding(.horizontal, WidgetMetrics.margin)
                     .padding(.top, 6)
                 Spacer(minLength: 0)
             } else {
@@ -42,8 +55,8 @@ struct WidgetView: View {
                     LazyVStack(alignment: .leading, spacing: (size * 0.54).rounded()) {
                         ForEach(words) { w in WordLine(word: w, size: size) }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 14)
+                    .padding(.horizontal, WidgetMetrics.margin)
+                    .padding(.bottom, WidgetMetrics.margin)
                 }
             }
         }
@@ -79,8 +92,8 @@ struct ModeDots: View {
 
     private func dot(filled: Bool) -> some View {
         Circle()
-            .fill(filled ? Color.primary.opacity(0.75) : Color.clear)
-            .overlay(Circle().stroke(Color.primary.opacity(0.55), lineWidth: 1))
+            .fill(filled ? WidgetInk.primary : Color.clear)
+            .overlay(Circle().stroke(filled ? WidgetInk.primary : WidgetInk.tertiary, lineWidth: 1))
             .frame(width: 6, height: 6)
             .padding(4)              // 点的范围大一点，好点中
             .contentShape(Rectangle())
@@ -99,7 +112,7 @@ struct WindowModeDot: View {
         } label: {
             Image(systemName: "circle.dotted")
                 .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(WidgetInk.tertiary)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -118,7 +131,8 @@ struct WordLine: View {
     @State private var show = false
 
     var body: some View {
-        (Text(word.text).fontWeight(.semibold) + Text("  ") + Text(word.meaning).foregroundColor(.secondary))
+        (Text(word.text).fontWeight(.semibold).foregroundColor(WidgetInk.primary) + Text("  ")
+         + Text(word.meaning).foregroundColor(WidgetInk.secondary))
             .font(.system(size: size))
             .lineLimit(1)
             .truncationMode(.tail)
@@ -189,6 +203,9 @@ struct WidgetMenu: View {
         Divider()
         Picker("固定方式", selection: Binding(get: { s.windowMode }, set: { s.windowMode = $0 })) {
             ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.detail).tag($0) }
+        }
+        Picker("尺寸", selection: $s.sizeFamily) {
+            ForEach(WidgetSize.allCases, id: \.self) { Text($0.title).tag($0) }
         }
         Picker("字体大小", selection: $s.fontSize) {
             ForEach(WidgetSettings.fontPresets, id: \.1) { Text("\($0.0)（\(Int($0.1))）").tag($0.1) }
