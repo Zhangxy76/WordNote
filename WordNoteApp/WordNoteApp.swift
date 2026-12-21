@@ -14,22 +14,22 @@ struct WordNoteApp: App {
 
 /// 组件窗口的固定方式（和 DailyPlan 一样三选一）
 enum WidgetWindowMode: String, CaseIterable {
-    case desktop   // 贴在桌面：在桌面背景上，别的窗口会盖住它
-    case pinned    // 钉住：一直在最前面
-    case floating  // 游离：普通窗口，点别的 App 会盖住它，点它又回到前面
+    case desktop   // 桌面：和系统小组件一样贴在桌面上，别的窗口会盖住它
+    case pinned    // 置顶：一直在所有窗口上面
+    case floating  // 普通：和普通窗口一样，用到时在前面，点别的 App 会盖住它
 
     var title: String {
         switch self {
-        case .desktop: return "贴在桌面"
-        case .pinned: return "钉住"
-        case .floating: return "游离"
+        case .desktop: return "桌面"
+        case .pinned: return "置顶"
+        case .floating: return "普通"
         }
     }
     var detail: String {
         switch self {
-        case .desktop: return "贴在桌面（别的窗口会盖住它）"
-        case .pinned: return "钉住（一直在最前面）"
-        case .floating: return "游离（普通窗口，可以被盖住）"
+        case .desktop: return "和系统小组件一样贴在桌面上，被窗口盖住"
+        case .pinned: return "一直在所有窗口上面"
+        case .floating: return "和普通窗口一样，用到时在前面"
         }
     }
     var icon: String {
@@ -417,6 +417,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appearanceObs = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
             DispatchQueue.main.async { AppDelegate.shared.applyGlassTint() }
         }
+        // 辅助功能里“降低透明度 / 增强对比度”改了：重画背景
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                                                          object: nil, queue: .main) { _ in AppDelegate.shared.applyGlassTint() }
         startRecedeWatch()
         WidgetSettings.shared.changed.receive(on: RunLoop.main)
             .sink { AppDelegate.shared.updateRecede() }.store(in: &bag)
@@ -536,6 +539,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         rim.layer?.borderWidth = 1
         rim.layer?.borderColor = NSColor(white: 1, alpha: 0.16).cgColor
         bg.addSubview(rim)
+        widgetRim = rim
         let host = NSHostingView(rootView: WidgetView())
         host.frame = container.bounds
         host.autoresizingMask = [.width, .height]
@@ -553,6 +557,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var widgetGlass: NSView?
+    private var widgetRim: NSView?
+
+    /// 资源目录里的颜色，按“系统”的浅色 / 深色取（组件窗口自己固定用深色外观来显示白字，所以不能按窗口取）
+    private static func systemColor(_ name: String) -> NSColor {
+        let c = NSColor(named: name) ?? .clear
+        var out = c
+        NSApp.effectiveAppearance.performAsCurrentDrawingAppearance { out = c.usingColorSpace(.sRGB) ?? c }
+        return out
+    }
 
     /// 背景：像系统桌面小组件——系统清透玻璃（会模糊后面的壁纸）+ 一层压暗，边上细亮边由玻璃自己画
     private static func makeGlass() -> NSView {
@@ -590,6 +603,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let systemDark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let style = receded ? min(picked, systemDark ? 3 : 1) : picked
         let light = style == 1
+        // 规范 2.6：浅色外观用浅色背景、深色外观用深色背景，颜色放在资源目录里（WidgetBackground，Any / Dark 两套），
+        // 不在代码里按白天黑夜写 if/else。“跟随系统”就用它；退后时比它深的档也减到它
+        let followSystem = WidgetSettings.shared.bgStyle == 0 || style != picked
+        // 规范 2.6 第 9 条：“降低透明度”时换成不透明底；“增强对比度”时底色加深、亮边加亮
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        func contrasted(_ c: NSColor) -> NSColor {
+            increaseContrast ? c.withAlphaComponent(min(1, c.alphaComponent + 0.2)) : c
+        }
+        widgetRim?.layer?.borderColor = NSColor(white: 1, alpha: increaseContrast ? 0.4 : 0.16).cgColor
         // 和系统小组件一样：不管哪一档都是白字；透亮只是背景提亮一点、更通透
         let want = NSAppearance(named: .darkAqua)
         if p.appearance?.name != want?.name { p.appearance = want }
@@ -601,6 +624,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                   g.responds(to: NSSelectorFromString("_variant")) else { return false }
             return (g.value(forKey: "_variant") as? Int) == 15
         }()
+        if reduceTransparency {
+            // 不透明底：不模糊、不透出后面
+            backdrop.isHidden = true
+            glass.isHidden = true
+            shade.isHidden = false
+            shade.layer?.backgroundColor = Self.systemColor("WidgetBackgroundOpaque").cgColor
+            WindowBlur.set(p, radius: 0)
+            p.invalidateShadow()
+            return
+        }
         if ownBlur {
             backdrop.isHidden = true
             shade.isHidden = false
@@ -609,8 +642,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView { g.tintColor = nil }
             // 底色：透亮几乎没有，越往后越深。
             // 系统只模糊“有颜色的地方”，所以底色至少留一点点
-            let a: CGFloat = [1: 0.02, 2: 0.18, 3: 0.35, 4: 0.55][style] ?? 0.35
-            shade.layer?.backgroundColor = NSColor(white: 0.08, alpha: a).cgColor
+            let color = followSystem ? Self.systemColor("WidgetBackground")
+                : NSColor(white: 0.08, alpha: [1: 0.02, 2: 0.18, 3: 0.35, 4: 0.55][style] ?? 0.35)
+            shade.layer?.backgroundColor = contrasted(color).cgColor
             WindowBlur.set(p, radius: 10)
             p.invalidateShadow()
             return
@@ -629,15 +663,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let overlay: NSColor = light ? NSColor(white: 1, alpha: 0.05)
             : NSColor(white: 0.02, alpha: [2: 0.18, 3: 0.32, 4: 0.50][style] ?? 0.32)
         if useWallpaper {
-            shade.layer?.backgroundColor = overlay.cgColor
+            shade.layer?.backgroundColor = contrasted(followSystem ? Self.systemColor("WidgetBackground") : overlay).cgColor
         } else {
             let tint: NSColor = light ? NSColor(white: 1, alpha: 0.02)
                 : NSColor(white: 0.03, alpha: [2: 0.28, 3: 0.42, 4: 0.58][style] ?? 0.42)
+            let shownTint = contrasted(followSystem ? Self.systemColor("WidgetBackground") : tint)
             if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
-                g.tintColor = tint
+                g.tintColor = shownTint
             } else {
                 glass.wantsLayer = true
-                glass.layer?.backgroundColor = tint.cgColor
+                glass.layer?.backgroundColor = shownTint.cgColor
             }
         }
         p.invalidateShadow()
@@ -684,7 +719,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true   // 屏幕上没有普通窗口
     }
 
+    // MARK: 调度中心里藏起来、显示桌面时留着（和系统小组件一样）
+    // 没有一种窗口设置能同时做到这两点（.transient 两边都藏），系统也没有“调度中心打开了”的通知。
+    // 调度中心打开时程序坞会盖一个全屏窗口（显示桌面时没有），每 0.1 秒看一眼；
+    // 看到就直接藏、关了就直接回来，不加任何淡入淡出（规范 7.4 / 7.5：不写自定义动画、不猜系统时长）
+
+    private var mcTimer: Timer?
+    private var inMissionControl = false
+
+    static func missionControlOpen() -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let screens = NSScreen.screens.map(\.frame.size)
+        return list.contains { w in
+            guard (w[kCGWindowOwnerName as String] as? String).map({ $0 == "Dock" || $0 == "程序坞" }) == true,
+                  (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
+                  let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { return false }
+            return screens.contains { abs($0.width - r.width) < 1 && abs($0.height - r.height) < 1 }
+        }
+    }
+
+    private func watchMissionControl() {
+        let t = Timer(timeInterval: 0.1, repeats: true) { _ in
+            let open = Self.missionControlOpen()
+            guard let d = AppDelegate.shared, open != d.inMissionControl, let p = d.widget else { return }
+            d.inMissionControl = open
+            p.ignoresMouseEvents = open
+            p.alphaValue = open ? 0 : 1
+        }
+        RunLoop.main.add(t, forMode: .common)
+        mcTimer = t
+    }
+
     private func startRecedeWatch() {
+        watchMissionControl()
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
             AppDelegate.shared.updateRecede()
@@ -699,10 +767,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let s = WidgetSettings.shared
         guard let p = widget else { return }
         if s.desktopMode {
-            // 贴在桌面上：桌面图标那一层的上面一层（还能正常点），别的窗口会盖住它
+            // 桌面：桌面图标那一层的上面一层（还能正常点），别的窗口会盖住它
             p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-            // .transient：调度中心（三指上划）等窗口管理场景里，什么时候藏、怎么过渡完全由系统决定，App 不加任何动画（规范 7.2 / 7.5）
-            p.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+            // .stationary：显示桌面（四指）时留在原地，和系统小组件一样。调度中心（三指）里藏起来见 watchMissionControl
+            p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         } else if s.pinned {
             p.level = .floating
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -761,7 +829,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         m.addItem(item(s.widgetVisible ? "隐藏桌面组件" : "显示桌面组件", #selector(menuToggleWidget)))
         m.addItem(.separator())
         for wm in WidgetWindowMode.allCases {
-            let i = item(wm.detail, #selector(menuWindowMode(_:)), on: s.windowMode == wm)
+            let i = item(wm.title, #selector(menuWindowMode(_:)), on: s.windowMode == wm)
             i.representedObject = wm.rawValue
             m.addItem(i)
         }

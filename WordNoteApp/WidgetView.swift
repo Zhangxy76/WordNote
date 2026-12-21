@@ -140,13 +140,13 @@ struct ModeDots: View {
     }
 }
 
-/// 第四个点（虚线圈）：点开选 贴在桌面 / 钉住 / 游离（和原来的小图钉一样的菜单）
+/// 第四个点（虚线圈）：点开选 桌面 / 置顶 / 普通（和原来的小图钉一样的菜单）
 struct WindowModeDot: View {
     @ObservedObject private var s = WidgetSettings.shared
     var body: some View {
         Menu {
             Picker("固定方式", selection: Binding(get: { s.windowMode }, set: { s.windowMode = $0 })) {
-                ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.detail).tag($0) }
+                ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.inline)
         } label: {
@@ -242,7 +242,7 @@ struct WidgetMenu: View {
         Button("打开 WordNote") { AppDelegate.shared.openMainWindow() }
         Divider()
         Picker("固定方式", selection: Binding(get: { s.windowMode }, set: { s.windowMode = $0 })) {
-            ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.detail).tag($0) }
+            ForEach(WidgetWindowMode.allCases, id: \.self) { Text($0.title).tag($0) }
         }
         Picker("小组件样式", selection: $s.colorStyle) {
             ForEach(0..<4) { Text(WidgetSettings.colorStyleNames[$0]).tag($0) }
