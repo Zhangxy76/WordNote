@@ -719,8 +719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         switch WidgetSettings.shared.resolvedColorStyle {
         case 2: want = true          // 单色：一直退后
         case 3: want = false         // 全彩：一直不退后
-        // 显示桌面（四指张开 / 点墙纸露出桌面）时和点桌面空白处一样：全彩
-        default: want = !(widgetHovered || NSApp.isActive || Self.showingDesktop || Self.desktopFocused())
+        default: want = !(widgetHovered || NSApp.isActive || Self.desktopFocused())
         }
         if want != receded {
             receded = want
@@ -743,92 +742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true   // 屏幕上没有普通窗口
     }
 
-    // MARK: 调度中心里藏起来、显示桌面时留着（和系统小组件一样）
-    // 没有一种窗口设置能同时做到这两点（.transient 两边都藏），系统也没有“调度中心打开了”的通知。
-    // 进：调度中心一打开，程序坞就盖一个全屏窗口（显示桌面时没有）；系统小组件跟着动画再留一小会儿才不见 → 和它们同一刻藏。
-    // 出：程序坞那个窗口要等退出动画放完才消失（约 0.6 秒），等它就会慢半拍、看着卡；
-    //    系统小组件在退出一开始就回来了，所以跟着系统小组件一起回来。
-    // 都是直接藏 / 直接回来，不加淡入淡出（规范 7.4 / 7.5）。每 0.05 秒看一次，每次只取一次窗口列表
-
-    private enum MCState { case normal, hidden(sawWidgetsGone: Bool), leaving }
-    private var mcState = MCState.normal
-    private var mcTimer: Timer?
-
-    /// 一次取窗口列表，同时回答：调度中心开着吗、桌面上的系统小组件现在在屏幕上吗（没有系统小组件时为 nil）
-    /// 现在是不是“显示桌面”（窗口推到屏幕边上）：这时系统会盖一个 WindowManager 的全屏透明窗口
-    private(set) static var showingDesktop = false
-
-    static func desktopState() -> (missionControl: Bool, systemWidgetsShown: Bool?, showDesktop: Bool) {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        let screens = NSScreen.screens.map(\.frame.size)
-        var mc = false, widgets = false, showDesk = false
-        for w in list {
-            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
-            let layer = w[kCGWindowLayer as String] as? Int ?? 0
-            guard let b = w[kCGWindowBounds as String] as? [String: Any],
-                  let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { continue }
-            if (owner == "Dock" || owner == "程序坞"), layer > 0,
-               screens.contains(where: { abs($0.width - r.width) < 1 && abs($0.height - r.height) < 1 }) { mc = true }
-            if owner == "WindowManager", layer > 0,
-               screens.contains(where: { abs($0.width - r.width) < 1 && abs($0.height - r.height) < 1 }) { showDesk = true }
-            if (owner == "通知中心" || owner == "Notification Center"), layer < 0, r.width < 1000, r.height < 1000 { widgets = true }
-        }
-        return (mc, widgets ? true : (hasSystemWidgets ? false : nil), showDesk && !mc)
-    }
-    /// 桌面上有没有系统小组件（隔几秒更新一次；没有的话，退出时只能等程序坞的窗口消失）
-    private static var hasSystemWidgets = false
-    private static var lastWidgetScan = Date.distantPast
-
-    private func watchMissionControl() {
-        let t = Timer(timeInterval: 0.05, repeats: true) { _ in AppDelegate.shared?.tickMissionControl() }
-        RunLoop.main.add(t, forMode: .common)
-        mcTimer = t
-    }
-
-    private func tickMissionControl() {
-        guard let p = widget else { return }
-        if Date().timeIntervalSince(Self.lastWidgetScan) > 3 {
-            Self.lastWidgetScan = Date()
-            let all = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
-            Self.hasSystemWidgets = all.contains { w in
-                let owner = w[kCGWindowOwnerName as String] as? String ?? ""
-                guard owner == "通知中心" || owner == "Notification Center", (w[kCGWindowLayer as String] as? Int ?? 0) < 0,
-                      let b = w[kCGWindowBounds as String] as? [String: Any],
-                      let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { return false }
-                return r.width < 1000 && r.height < 1000
-            }
-        }
-        let (mc, shown, showDesk) = Self.desktopState()
-        if showDesk != Self.showingDesktop {
-            Self.showingDesktop = showDesk
-            updateRecede()          // 露出桌面 → 全彩；窗口回来 → 退后，都是直接换，不加动画
-        }
-        func show(_ on: Bool) {
-            p.ignoresMouseEvents = !on
-            p.alphaValue = on ? 1 : 0
-        }
-        switch mcState {
-        case .normal:
-            // 跟系统小组件同一刻藏：程序坞的全屏窗口出现后，系统小组件还会留一小会儿（跟着调度中心的动画走），
-            // 它们一不见就藏；桌面上没有系统小组件时，看到调度中心就藏
-            if mc && shown != true { mcState = .hidden(sawWidgetsGone: shown == false); show(false) }
-        case .hidden(let saw):
-            let gone = saw || shown == false
-            if !mc {
-                mcState = .normal; show(true)
-            } else if gone && shown == true {
-                mcState = .leaving; show(true)          // 系统小组件回来了 = 正在退出调度中心
-            } else {
-                mcState = .hidden(sawWidgetsGone: gone)
-            }
-        case .leaving:
-            if !mc { mcState = .normal }
-            else if shown == false { mcState = .hidden(sawWidgetsGone: true); show(false) }   // 退出到一半又进去了
-        }
-    }
-
     private func startRecedeWatch() {
-        watchMissionControl()
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
             AppDelegate.shared.updateRecede()
@@ -845,8 +759,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if s.desktopMode {
             // 桌面：桌面图标那一层的上面一层（还能正常点），别的窗口会盖住它
             p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-            // .stationary：显示桌面（四指）时留在原地，和系统小组件一样。调度中心（三指）里藏起来见 watchMissionControl
-            p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            // .transient：调度中心（三指上划）、显示桌面（四指）等窗口管理场景里，什么时候藏、怎么过渡完全由系统决定，App 不加任何动画（规范 7.2 / 7.5）
+            p.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
         } else if s.pinned {
             p.level = .floating
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
