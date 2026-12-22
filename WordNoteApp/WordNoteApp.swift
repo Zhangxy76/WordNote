@@ -977,6 +977,8 @@ enum WindowBlur {
 /// 看调度中心（三指上划）是不是开着，变了就通知。
 /// - 手指刚开始上划，顶部桌面条（WindowManager layer 14）就出来；真正进入时再铺一整屏“遮罩”（layer 19）。
 ///   看到任何一个就算开始，越早换越好；划到一半缩回去，桌面条没了就算结束
+/// - 退出一开始系统小组件就回来了，这时就算结束（没有系统小组件时等遮罩撤掉）。不能等动画放完：
+///   晚一点换回 .stationary，紧接着四指的话组件会被推走再弹回来。回来的动画已经开始，提前换不影响它
 /// - 显示桌面（四指）的整屏遮罩是 layer 18，不算
 /// 只在组件开着时才看，每秒 50 次
 final class MissionControlWatcher {
@@ -984,7 +986,10 @@ final class MissionControlWatcher {
     private let needed: () -> Bool
     private let changed: () -> Void
     private var timer: Timer?
-    private var lastSeen = Date.distantPast
+    private var sawShield = false
+    private var sawWidgetsGone = false
+    /// 已经算结束，但遮罩 / 桌面条还没撤完：等它们没了，免得当成又开了一次
+    private var leaving = false
 
     init(needed: @escaping () -> Bool, changed: @escaping () -> Void) {
         self.needed = needed
@@ -1000,26 +1005,43 @@ final class MissionControlWatcher {
             timer = t
         } else {
             timer?.invalidate(); timer = nil
-            isOpen = false
+            isOpen = false; leaving = false
         }
     }
 
     private func tick() {
-        let seen = Self.overlayOnScreen()
-        if seen { lastSeen = Date() }
-        // 遮罩没了再等 0.3 秒，让系统把回来的动画放完
-        let open = seen || (isOpen && Date().timeIntervalSince(lastSeen) < 0.3)
-        guard open != isOpen else { return }
-        isOpen = open
+        let s = Self.state()
+        if !s.shield && !s.bar { leaving = false }
+        if !isOpen {
+            // 退出到一半又划回去：系统小组件重新没了，算又开了
+            guard leaving ? (s.shield && sawWidgetsGone && !s.widgets) : (s.shield || s.bar) else { return }
+            isOpen = true; leaving = false
+            sawShield = s.shield; sawWidgetsGone = false
+            changed()
+            return
+        }
+        if s.shield { sawShield = true }
+        if !s.widgets { sawWidgetsGone = true }
+        let ended = (sawWidgetsGone && s.widgets) || (sawShield && !s.shield) || (!s.shield && !s.bar)
+        guard ended else { return }
+        isOpen = false
+        leaving = s.shield || s.bar
         changed()
     }
 
-    private static func overlayOnScreen() -> Bool {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
-        return list.contains { w in
-            guard let layer = w[kCGWindowLayer as String] as? Int, layer == 19 || layer == 14 else { return false }
-            let owner = w[kCGWindowOwnerName as String] as? String
-            return owner == "WindowManager" || owner == "窗口管理器"
+    /// shield：整屏遮罩在；bar：顶部桌面条在；widgets：桌面上看得到系统小组件
+    private static func state() -> (shield: Bool, bar: Bool, widgets: Bool) {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        var shield = false, bar = false, widgets = false
+        for w in list {
+            let layer = w[kCGWindowLayer as String] as? Int ?? 0
+            guard layer == 19 || layer == 14 || layer < 0, let owner = w[kCGWindowOwnerName as String] as? String else { continue }
+            if layer < 0 {
+                if owner == "通知中心" || owner == "Notification Center" { widgets = true }
+            } else if owner == "WindowManager" || owner == "窗口管理器" {
+                if layer == 19 { shield = true } else { bar = true }
+            }
         }
+        return (shield, bar, widgets)
     }
 }
