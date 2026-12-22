@@ -124,6 +124,8 @@ final class WidgetSettings: ObservableObject {
     }
     /// 组件现在是不是退后（不存盘，AppDelegate.updateRecede 设置）
     @Published var receded = false
+    /// 底色是浅的，字要用深色（不存盘，applyGlassTint 设置）
+    @Published var darkInk = false
     /// 组件尺寸规格（默认“大”，和系统小组件的四格一样大）
     @Published var sizeFamily: WidgetSize { didSet { d.set(sizeFamily.rawValue, forKey: "widgetSize"); sizeChanged.send() } }
     let sizeChanged = PassthroughSubject<Void, Never>()
@@ -501,7 +503,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.isMovableByWindowBackground = true
         p.isOpaque = false
         p.backgroundColor = .clear
-        p.hasShadow = false   // 系统桌面小组件没有投影；有投影时会沿着圆角画出一圈硬的深色细边，看着不圆滑
+        p.hasShadow = false   // 系统桌面小组件没有投影；置顶 / 普通时 applyGlassTint 会打开
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.becomesKeyOnlyIfNeeded = true                 // 点单词、拖动都不变成当前窗口，玻璃保持小组件的样子
@@ -560,6 +562,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var widgetGlass: NSView?
     private var widgetRim: NSView?
+    private var widgetMaterial: NSVisualEffectView?
+
+    /// 置顶 / 普通模式的模糊层（垫在底色下面），第一次用到才建
+    private func raisedMaterial(under shade: NSView) -> NSVisualEffectView {
+        if let v = widgetMaterial, v.superview === shade.superview { return v }
+        let v = NSVisualEffectView(frame: shade.frame)
+        v.autoresizingMask = [.width, .height]
+        v.material = .hudWindow
+        v.blendingMode = .behindWindow
+        v.state = .active
+        let r = WidgetShape.radius, side = r * 2 + 1
+        let mask = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        mask.resizingMode = .stretch
+        v.maskImage = mask
+        shade.superview?.addSubview(v, positioned: .below, relativeTo: shade)
+        widgetMaterial = v
+        return v
+    }
 
     /// 资源目录里的颜色，按“系统”的浅色 / 深色取（组件窗口自己固定用深色外观来显示白字，所以不能按窗口取）
     private static func systemColor(_ name: String) -> NSColor {
@@ -603,7 +628,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // 白天晚上的区别一直保留；比它深的（黑透等）退后时减到这一档。不改透明度、不加模糊、不叠遮罩（规范 7.4 / 7.5）
         let picked = WidgetSettings.shared.resolvedBgStyle
         let systemDark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let style = receded ? min(picked, systemDark ? 3 : 1) : picked
+        // 置顶 / 普通时压在别的窗口上：底色要深得多，字才看得清（退后时也不减淡）；下面只有桌面时照旧通透
+        let raised = !WidgetSettings.shared.desktopMode && overWindow
+        let style = receded && !raised ? min(picked, systemDark ? 3 : 1) : picked
         let light = style == 1
         // 规范 2.6：浅色外观用浅色背景、深色外观用深色背景，颜色放在资源目录里（WidgetBackground，Any / Dark 两套），
         // 不在代码里按白天黑夜写 if/else。“跟随系统”就用它；退后时比它深的档也减到它
@@ -614,7 +641,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         func contrasted(_ c: NSColor) -> NSColor {
             increaseContrast ? c.withAlphaComponent(min(1, c.alphaComponent + 0.2)) : c
         }
-        widgetRim?.layer?.borderColor = NSColor(white: 1, alpha: increaseContrast ? 0.4 : 0.16).cgColor
+        // 置顶 / 普通 + 跟随系统 + 浅色外观：底色是浅的，换成深字
+        let lightBase = raised && followSystem && !systemDark && !reduceTransparency
+        if WidgetSettings.shared.darkInk != lightBase { WidgetSettings.shared.darkInk = lightBase }
+        // 边缘：浅底上白边看不见，用淡淡的黑边；置顶 / 普通的边比桌面模式明显一点
+        widgetRim?.layer?.borderColor = lightBase
+            ? NSColor(white: 0, alpha: increaseContrast ? 0.4 : 0.14).cgColor
+            : NSColor(white: 1, alpha: increaseContrast ? 0.4 : (raised ? 0.24 : 0.16)).cgColor
+        // 投影只给置顶 / 普通；桌面模式和系统小组件一样没有
+        if p.hasShadow != raised { p.hasShadow = raised }
+        /// “跟随系统”的底色
+        let systemBase = Self.systemColor(raised ? "WidgetBackgroundRaised" : "WidgetBackground")
         // 退后（vibrant）时字要看得清：按组件背后壁纸最亮的地方，算出底色至少要多深，
         // 让「意思」那行灰字（退后时白 0.82）和背景对比度 ≥ 4.5:1（规范 2.6 第 6 条）。只在贴在桌面时算（背后才是壁纸）
         let hasWallpaper = backdrop.refresh()
@@ -634,8 +671,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if lum < 0.2 && rgb.alphaComponent >= floorAlpha { return c }
             return NSColor(white: 0.08, alpha: max(floorAlpha, lum < 0.2 ? rgb.alphaComponent : 0))
         }
-        // 和系统小组件一样：不管哪一档都是白字；透亮只是背景提亮一点、更通透
-        let want = NSAppearance(named: .darkAqua)
+        // 桌面模式和系统小组件一样：不管哪一档都是白字；只有上面说的浅色底才用深字
+        let want = NSAppearance(named: lightBase ? .aqua : .darkAqua)
         if p.appearance?.name != want?.name { p.appearance = want }
         backdrop.setLight(light)
 
@@ -647,6 +684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }()
         if reduceTransparency {
             // 不透明底：不模糊、不透出后面
+            widgetMaterial?.isHidden = true
             backdrop.isHidden = true
             glass.isHidden = true
             shade.isHidden = false
@@ -658,15 +696,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if ownBlur {
             backdrop.isHidden = true
             shade.isHidden = false
-            glass.isHidden = false
+            // 置顶 / 普通有投影：窗口轻模糊和投影一起用时，圆角外会多出一圈切角，所以换成系统的模糊材质，边线自己画
+            glass.isHidden = raised
             glass.alphaValue = 1
             if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView { g.tintColor = nil }
             // 底色：透亮几乎没有，越往后越深。
             // 系统只模糊“有颜色的地方”，所以底色至少留一点点
-            let color = followSystem ? Self.systemColor("WidgetBackground")
-                : NSColor(white: 0.08, alpha: [1: 0.02, 2: 0.18, 3: 0.35, 4: 0.55][style] ?? 0.35)
+            let depth: [Int: CGFloat] = raised ? [1: 0.70, 2: 0.74, 3: 0.78, 4: 0.88] : [1: 0.02, 2: 0.18, 3: 0.35, 4: 0.55]
+            let color = followSystem ? systemBase : NSColor(white: 0.08, alpha: depth[style] ?? depth[3]!)
             shade.layer?.backgroundColor = contrasted(readable(color)).cgColor
-            WindowBlur.set(p, radius: 10)
+            raisedMaterial(under: shade).isHidden = !raised
+            WindowBlur.set(p, radius: raised ? 0 : 10)
             p.invalidateShadow()
             return
         }
@@ -678,18 +718,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         shade.isHidden = !useWallpaper
         glass.isHidden = useWallpaper
         // 加一点透明的感觉：背景本身也半透明，能直接透出后面一点（字不受影响）
-        let see: CGFloat = [1: 0.80, 2: 0.84, 3: 0.88, 4: 0.94][style] ?? 0.88
+        let see: CGFloat = raised ? 1 : ([1: 0.80, 2: 0.84, 3: 0.88, 4: 0.94][style] ?? 0.88)
         backdrop.alphaValue = see
         glass.alphaValue = see
         // 盖在壁纸上的颜色：透亮是一层白，其余是一层黑
         let overlay: NSColor = light ? NSColor(white: 1, alpha: 0.05)
             : NSColor(white: 0.02, alpha: [2: 0.18, 3: 0.32, 4: 0.50][style] ?? 0.32)
         if useWallpaper {
-            shade.layer?.backgroundColor = contrasted(readable(followSystem ? Self.systemColor("WidgetBackground") : overlay)).cgColor
+            shade.layer?.backgroundColor = contrasted(readable(followSystem ? systemBase : overlay)).cgColor
         } else {
-            let tint: NSColor = light ? NSColor(white: 1, alpha: 0.02)
+            let tint: NSColor = raised ? NSColor(white: 0.08, alpha: [1: 0.70, 2: 0.74, 4: 0.88][style] ?? 0.78)
+                : light ? NSColor(white: 1, alpha: 0.02)
                 : NSColor(white: 0.03, alpha: [2: 0.28, 3: 0.42, 4: 0.58][style] ?? 0.42)
-            let shownTint = contrasted(readable(followSystem ? Self.systemColor("WidgetBackground") : tint))
+            let shownTint = contrasted(readable(followSystem ? systemBase : tint))
             if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
                 g.tintColor = shownTint
             } else {
@@ -700,17 +741,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.invalidateShadow()
     }
 
+    // MARK: 置顶 / 普通：下面有没有压着别的窗口
+
+    /// 组件现在压在别的窗口上（applyGlassTint 用它决定底色深浅）
+    private(set) var overWindow = false
+    private var overTimer: Timer?
+
+    /// 看一眼组件下面有没有别的窗口，变了就重画背景
+    func updateOverWindow() {
+        guard let p = widget, p.isVisible, !WidgetSettings.shared.desktopMode,
+              let now = Self.isOverWindow(p.windowNumber), now != overWindow else { return }
+        overWindow = now
+        applyGlassTint()
+    }
+
+    /// 桌面模式不用看；置顶 / 普通时每 0.2 秒看一次（别的窗口挪过来、关掉都没有通知）
+    private func watchOverWindow() {
+        if WidgetSettings.shared.desktopMode || !WidgetSettings.shared.widgetVisible {
+            overTimer?.invalidate(); overTimer = nil
+        } else if overTimer == nil {
+            let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.updateOverWindow() }
+            RunLoop.main.add(t, forMode: .common)
+            overTimer = t
+        }
+    }
+
+    /// nil = 现在说不准（调度中心开着，窗口都缩小挪位了），保持原样
+    private static func isOverWindow(_ number: Int) -> Bool? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        var mine: CGRect?
+        var over = false
+        for w in list {                             // 从前往后排，找到自己之后的都在下面
+            let layer = w[kCGWindowLayer as String] as? Int ?? 0
+            let owner = w[kCGWindowOwnerName as String] as? String
+            if layer == 19 || layer == 14, owner == "WindowManager" || owner == "窗口管理器" { return nil }
+            guard let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { continue }
+            if w[kCGWindowNumber as String] as? Int == number { mine = r; continue }
+            // 负的层是壁纸、桌面图标、桌面小组件，不算；擦个边也不算
+            guard let m = mine, layer >= 0, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05 else { continue }
+            let hit = m.intersection(r)
+            if !hit.isNull, hit.width > 6, hit.height > 6 { over = true }
+        }
+        return mine == nil ? nil : over
+    }
+
     // MARK: 退后（文档 widget-reference 2.5：Mac 桌面上不操作时，小组件退后、去色、模糊）
 
     /// 现在是不是“退后”状态
     private(set) var receded = false
     private var widgetHovered = false
     private var recedeTimer: Timer?
-    /// 调度中心开着时，桌面、置顶的组件临时当普通窗口（见 applyCollectionBehavior）
+    /// 调度中心开着时，组件临时当普通窗口（见 applyCollectionBehavior）
     private lazy var missionControl = MissionControlWatcher(
         needed: { [weak self] in
-            let s = WidgetSettings.shared
-            return self?.widget != nil && s.widgetVisible && (s.desktopMode || s.pinned)
+            self?.widget != nil && WidgetSettings.shared.widgetVisible
         },
         changed: { [weak self] in self?.applyCollectionBehavior() })
 
@@ -750,10 +835,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     // MARK: 三指 / 四指
-    // macOS 只有一个开关同时管三指（调度中心）和四指（显示桌面），所以桌面、置顶的组件要换着用：
+    // macOS 只有一个开关同时管三指（调度中心）和四指（显示桌面），所以组件（三种固定方式都一样）要换着用：
     // 平时 .stationary：四指时固定在原地不动。
     // 调度中心一开始就临时换成 .managed：系统把它和 App 窗口一样缩小排开，动画全是系统的；退出后换回来。
-    // 普通：一直跟普通窗口一样
 
     func applyCollectionBehavior() {
         guard let p = widget else { return }
@@ -764,7 +848,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else if s.pinned {
             b = [.canJoinAllSpaces, .ignoresCycle, .fullScreenAuxiliary, missionControl.isOpen ? .managed : .stationary]
         } else {
-            b = [.canJoinAllSpaces]
+            b = [.canJoinAllSpaces, missionControl.isOpen ? .managed : .stationary]
         }
         p.collectionBehavior = b
         missionControl.update()
@@ -795,6 +879,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         applyCollectionBehavior()
         if s.widgetVisible { p.orderFrontRegardless() } else { p.orderOut(nil) }
+        watchOverWindow()
+        updateOverWindow()
         rebuildStatusMenu()
     }
 
@@ -892,7 +978,7 @@ enum WindowBlur {
 /// - 手指刚开始上划，顶部桌面条（WindowManager layer 14）就出来；真正进入时再铺一整屏“遮罩”（layer 19）。
 ///   看到任何一个就算开始，越早换越好；划到一半缩回去，桌面条没了就算结束
 /// - 显示桌面（四指）的整屏遮罩是 layer 18，不算
-/// 只在组件是桌面 / 置顶、而且开着时才看，每秒 50 次
+/// 只在组件开着时才看，每秒 50 次
 final class MissionControlWatcher {
     private(set) var isOpen = false
     private let needed: () -> Bool

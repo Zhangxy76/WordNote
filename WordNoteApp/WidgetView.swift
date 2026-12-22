@@ -3,19 +3,27 @@ import SwiftUI
 /// 组件用的颜色：按苹果小组件规范，用不透明的灰（不用“白色 + 透明度”），叠在各种背景上都一样清楚
 /// 退后（vibrant）时整体变灰一点，但仍是不透明的灰。
 /// 实测组件底色（玻璃 + 暗透，在壁纸上）亮度约 0.34：意思 0.84 / 退后 0.82 对它都有 4.7:1 以上（规范要求 ≥ 4.5:1）
+/// 置顶 / 普通模式的浅色底上换成深字（dark）
 struct WidgetInk {
     var receded = false
-    var primary: Color { Color(white: receded ? 0.90 : 0.97) }     // 单词
-    var secondary: Color { Color(white: receded ? 0.82 : 0.84) }   // 意思
-    var tertiary: Color { Color(white: receded ? 0.60 : 0.64) }    // 提示、小图标、空心点
+    var dark = false
+    var primary: Color { Color(white: dark ? (receded ? 0.18 : 0.10) : (receded ? 0.90 : 0.97)) }     // 单词
+    var secondary: Color { Color(white: dark ? (receded ? 0.34 : 0.30) : (receded ? 0.82 : 0.84)) }   // 意思
+    var tertiary: Color { Color(white: dark ? (receded ? 0.46 : 0.42) : (receded ? 0.60 : 0.64)) }    // 提示、小图标、空心点
 }
 
 private struct WidgetRecededKey: EnvironmentKey { static let defaultValue = false }
+private struct WidgetDarkInkKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     /// 组件现在是不是退后状态（和系统小组件的 vibrant 一样）
     var widgetReceded: Bool {
         get { self[WidgetRecededKey.self] }
         set { self[WidgetRecededKey.self] = newValue }
+    }
+    /// 底色是浅的，用深字
+    var widgetDarkInk: Bool {
+        get { self[WidgetDarkInkKey.self] }
+        set { self[WidgetDarkInkKey.self] = newValue }
     }
 }
 
@@ -30,7 +38,7 @@ struct WidgetView: View {
     @ObservedObject private var store = WordStore.shared
     @ObservedObject private var settings = WidgetSettings.shared
     @State private var hovering = false
-    private var ink: WidgetInk { WidgetInk(receded: settings.receded) }
+    private var ink: WidgetInk { WidgetInk(receded: settings.receded, dark: settings.darkInk) }
 
     var body: some View {
         let words = store.list(settings.mode)
@@ -81,6 +89,7 @@ struct WidgetView: View {
         .contextMenu { WidgetMenu() }
         // 退后 / 全彩是直接换颜色，不加动画（跟着系统切换）
         .environment(\.widgetReceded, settings.receded)
+        .environment(\.widgetDarkInk, settings.darkInk)
     }
 
     private var emptyHint: String {
@@ -134,7 +143,8 @@ struct FitRows: Layout {
 struct ModeDots: View {
     @Binding var mode: ListMode
     @Environment(\.widgetReceded) private var receded
-    private var ink: WidgetInk { WidgetInk(receded: receded) }
+    @Environment(\.widgetDarkInk) private var darkInk
+    private var ink: WidgetInk { WidgetInk(receded: receded, dark: darkInk) }
     var body: some View {
         HStack(spacing: 2) {
             ForEach(ListMode.allCases, id: \.self) { m in
@@ -161,7 +171,8 @@ struct ModeDots: View {
 struct WindowModeDot: View {
     @ObservedObject private var s = WidgetSettings.shared
     @Environment(\.widgetReceded) private var receded
-    private var ink: WidgetInk { WidgetInk(receded: receded) }
+    @Environment(\.widgetDarkInk) private var darkInk
+    private var ink: WidgetInk { WidgetInk(receded: receded, dark: darkInk) }
     var body: some View {
         Menu {
             Picker("固定方式", selection: Binding(get: { s.windowMode }, set: { s.windowMode = $0 })) {
@@ -189,7 +200,8 @@ struct WordLine: View {
     var size: Double = 13
     @State private var show = false
     @Environment(\.widgetReceded) private var receded
-    private var ink: WidgetInk { WidgetInk(receded: receded) }
+    @Environment(\.widgetDarkInk) private var darkInk
+    private var ink: WidgetInk { WidgetInk(receded: receded, dark: darkInk) }
 
     var body: some View {
         (Text(word.text).fontWeight(.semibold).foregroundColor(ink.primary) + Text("  ")
